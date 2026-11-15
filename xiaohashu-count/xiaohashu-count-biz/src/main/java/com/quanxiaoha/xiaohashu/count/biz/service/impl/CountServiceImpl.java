@@ -26,7 +26,7 @@ public class CountServiceImpl implements CountService {
     private static final int MAX_QUERY_BATCH_SIZE = 100;
     private static final long SEEN_RETENTION_SECONDS = 7L * 24 * 60 * 60;
 
-    @Resource
+    @Resource(name = "stringRedisTemplate")
     private StringRedisTemplate redisTemplate;
     @Resource
     private ObjectMapper objectMapper;

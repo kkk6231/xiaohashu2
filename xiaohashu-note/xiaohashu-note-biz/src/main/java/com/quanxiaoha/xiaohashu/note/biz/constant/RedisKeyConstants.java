@@ -33,6 +33,11 @@ public class RedisKeyConstants {
         return NOTE_DETAIL_KEY + noteId;
     }
 
+    /** 回填令牌和旧版详情 key 位于相同 Redis Cluster 槽。 */
+    public static String buildNoteDetailRefillKey(Long noteId) {
+        return "{" + buildNoteDetailKey(noteId) + "}:refill";
+    }
+
 
     /**
      * 构建完整的用户笔记点赞列表 ZSet KEY

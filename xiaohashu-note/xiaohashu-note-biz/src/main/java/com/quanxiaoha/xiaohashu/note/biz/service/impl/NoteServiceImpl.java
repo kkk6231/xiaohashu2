@@ -31,6 +31,9 @@ import java.util.function.Supplier;
 import com.quanxiaoha.xiaohashu.note.biz.service.NoteService;
 import com.quanxiaoha.xiaohashu.user.dto.resp.FindUserByIdRspDTO;
 import jakarta.annotation.Resource;
+import org.springframework.data.redis.core.script.RedisScript;
+import java.util.UUID;
+import java.util.stream.IntStream;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
@@ -100,6 +103,39 @@ public class NoteServiceImpl implements NoteService {
             .maximumSize(10000) // 设置缓存的最大容量为 10000 个条目
             .expireAfterWrite(1, TimeUnit.HOURS) // 设置缓存条目在写入后 1 小时过期
             .build();
+
+    private static final RedisScript<Long> REFILL_DETAIL = RedisScript.of("""
+            if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+            if redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3], 'NX') then return 1 end
+            return 0
+            """, Long.class);
+
+    private static final class LocalCacheFence {
+        private long generation;
+
+        synchronized long capture() {
+            return generation;
+        }
+
+        synchronized void refill(Long noteId, String detail, long expectedGeneration) {
+            if (generation == expectedGeneration) {
+                LOCAL_CACHE.put(noteId, detail);
+            }
+        }
+
+        synchronized void invalidate(Long noteId) {
+            generation++;
+            LOCAL_CACHE.invalidate(noteId);
+        }
+    }
+
+    // 固定大小，锁仅保护本地缓存操作。哈希冲突最多导致跳过一次回填。
+    private static final List<LocalCacheFence> LOCAL_CACHE_FENCES =
+            IntStream.range(0, 256).mapToObj(i -> new LocalCacheFence()).toList();
+
+    private static LocalCacheFence detailCacheFence(Long noteId) {
+        return LOCAL_CACHE_FENCES.get(Math.floorMod(noteId.hashCode(), LOCAL_CACHE_FENCES.size()));
+    }
 
     /**
      * 发布笔记。
@@ -241,19 +277,32 @@ public class NoteServiceImpl implements NoteService {
             return Response.success(fillDetailStatus(findNoteDetailRspVO, userId));
         }
 
+        LocalCacheFence localFence = detailCacheFence(noteId);
+        long localGeneration = localFence.capture();
         // 从 Redis 缓存中获取
         String noteDetailRedisKey = RedisKeyConstants.buildNoteDetailKey(noteId);
         String noteDetailJson = redisTemplate.opsForValue().get(noteDetailRedisKey);
+
+        if ("null".equals(noteDetailJson)) {
+            throw new BizException(ResponseCodeEnum.NOTE_NOT_FOUND);
+        }
 
         // 若 Redis 缓存中有该笔记的数据
         if (StringUtils.isNotBlank(noteDetailJson)) {
             FindNoteDetailRspVO findNoteDetailRspVO = JsonUtils.parseObject(noteDetailJson, FindNoteDetailRspVO.class);
             // 缓存原始公共详情，避免异步序列化时混入当前用户状态。
-            LOCAL_CACHE.put(noteId, noteDetailJson);
+            localFence.refill(noteId, noteDetailJson, localGeneration);
             // 可见性校验
             checkNoteVisibleFromVO(userId, findNoteDetailRspVO);
             return Response.success(fillDetailStatus(findNoteDetailRspVO, userId));
         }
+
+        // 在读库之前取得共享回填令牌。Outbox 原子删除详情和令牌。
+        String refillKey = RedisKeyConstants.buildNoteDetailRefillKey(noteId);
+        String newToken = UUID.randomUUID().toString();
+        String refillToken = Boolean.TRUE.equals(redisTemplate.opsForValue()
+                .setIfAbsent(refillKey, newToken, 60, TimeUnit.SECONDS))
+                ? newToken : redisTemplate.opsForValue().get(refillKey);
 
         // 若 Redis 缓存中获取不到，则走数据库查询
         NoteDO noteDO = noteDOMapper.selectByPrimaryKey(noteId);
@@ -263,7 +312,7 @@ public class NoteServiceImpl implements NoteService {
             threadPoolTaskExecutor.execute(() -> {
                 // 防止缓存穿透，将空数据存入 Redis 缓存 (过期时间不宜设置过长)
                 long expireSeconds = 60 + RandomUtil.randomInt(60);  // 保底1分钟 + 随机秒数
-                redisTemplate.opsForValue().set(noteDetailRedisKey, "null", expireSeconds, TimeUnit.SECONDS);
+                refillRedisDetail(noteDetailRedisKey, refillKey, refillToken, "null", expireSeconds);
             });
             throw new BizException(ResponseCodeEnum.NOTE_NOT_FOUND);
         }
@@ -310,15 +359,22 @@ public class NoteServiceImpl implements NoteService {
         String publicDetailJson = JsonUtils.toJsonString(detail);
 
         // 数据库回源成功后立即重建当前实例的本地缓存，避免 Redis 写入完成前重复回源。
-        LOCAL_CACHE.put(noteId, publicDetailJson);
+        localFence.refill(noteId, publicDetailJson, localGeneration);
 
         // Redis 作为多实例共享的二级缓存，异步重建以缩短当前请求的响应时间。
         threadPoolTaskExecutor.submit(() -> {
             long expireSeconds = 60 * 60 * 24 + RandomUtil.randomInt(60 * 60 * 24);
-            redisTemplate.opsForValue().set(noteDetailRedisKey, publicDetailJson, expireSeconds, TimeUnit.SECONDS);
+            refillRedisDetail(noteDetailRedisKey, refillKey, refillToken, publicDetailJson, expireSeconds);
         });
         fillDetailStatus(detail, userId, noteCountFuture, followingFuture);
         return Response.success(detail);
+    }
+
+    private void refillRedisDetail(String detailKey, String refillKey, String token, String json, long seconds) {
+        if (token != null) {
+            // RedisTemplate 的 JSON 序列化器把令牌和详情编码为字符串，把 TTL 编码为数字。
+            redisTemplate.execute(REFILL_DETAIL, List.of(detailKey, refillKey), token, json, seconds);
+        }
     }
 
     /**
@@ -442,7 +498,7 @@ public class NoteServiceImpl implements NoteService {
      * @param noteId 笔记 ID
      */
     public void deleteNoteLocalCache(Long noteId) {
-        LOCAL_CACHE.invalidate(noteId);
+        detailCacheFence(noteId).invalidate(noteId);
     }
 
     /**
@@ -735,9 +791,24 @@ public class NoteServiceImpl implements NoteService {
      * @return 带超时限制的查询任务
      */
     private <T> CompletableFuture<T> submitDetailQuery(Supplier<T> query) {
+        Long userId = LoginUserContextHolder.getUserId();
+        Thread caller = Thread.currentThread();
         try {
-            return CompletableFuture.supplyAsync(query, threadPoolTaskExecutor)
-                    .orTimeout(detailRpcTimeoutMillis, TimeUnit.MILLISECONDS);
+            return CompletableFuture.supplyAsync(() -> {
+                // CallerRunsPolicy 饱和时会在请求线程执行，沿用其登录上下文。
+                if (Thread.currentThread() == caller) {
+                    return query.get();
+                }
+                LoginUserContextHolder.remove();
+                try {
+                    if (userId != null) {
+                        LoginUserContextHolder.setUserId(userId);
+                    }
+                    return query.get();
+                } finally {
+                    LoginUserContextHolder.remove();
+                }
+            }, threadPoolTaskExecutor).orTimeout(detailRpcTimeoutMillis, TimeUnit.MILLISECONDS);
         } catch (RuntimeException exception) {
             return CompletableFuture.failedFuture(exception);
         }

@@ -2,6 +2,7 @@ package com.quanxiaoha.xiaohashu.note.biz.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.PropertySource;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.util.concurrent.Executor;
@@ -14,6 +15,7 @@ import java.util.concurrent.ThreadPoolExecutor;
  * @description: 自定义线程池
  **/
 @Configuration
+@PropertySource("classpath:note-feign-timeouts.properties")
 public class ThreadPoolConfig {
 
     @Bean(name = "taskExecutor")

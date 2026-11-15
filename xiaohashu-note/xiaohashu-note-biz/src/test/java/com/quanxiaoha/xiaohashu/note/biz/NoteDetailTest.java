@@ -31,6 +31,7 @@ class NoteDetailTest {
     private CountRpcService counts;
     private RelationRpcService relations;
     private ValueOperations<String, String> cache;
+    private RedisTemplate<String, String> redis;
     private NoteDOMapper notes;
     private NoteDO note;
     private FindNoteDetailReqVO request;
@@ -50,9 +51,10 @@ class NoteDetailTest {
         counts = mock(CountRpcService.class);
         relations = mock(RelationRpcService.class);
         notes = mock(NoteDOMapper.class);
-        RedisTemplate<String, String> redis = mock(RedisTemplate.class);
+        redis = mock(RedisTemplate.class);
         cache = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(cache);
+        when(cache.setIfAbsent(anyString(), anyString(), eq(60L), eq(TimeUnit.SECONDS))).thenReturn(true);
         ReflectionTestUtils.setField(service, "threadPoolTaskExecutor", executor);
         ReflectionTestUtils.setField(service, "userRpcService", users);
         ReflectionTestUtils.setField(service, "keyValueRpcService", contents);
@@ -115,7 +117,8 @@ class NoteDetailTest {
         assertTrue(detail.isCountsAvailable());
         verify(users, never()).findById(30L);
         ArgumentCaptor<String> cachedJson = ArgumentCaptor.forClass(String.class);
-        verify(cache, timeout(1000)).set(anyString(), cachedJson.capture(), anyLong(), eq(TimeUnit.SECONDS));
+        verify(redis, timeout(1000)).execute(any(org.springframework.data.redis.core.script.RedisScript.class),
+                anyList(), anyString(), cachedJson.capture(), anyLong());
         FindNoteDetailRspVO cached = JsonUtils.parseObject(cachedJson.getValue(), FindNoteDetailRspVO.class);
         assertNull(cached.getFollowing());
         assertNull(cached.getLikeTotal());
@@ -133,7 +136,8 @@ class NoteDetailTest {
         when(contents.findNoteContent("content-id")).thenThrow(new IllegalStateException("KV unavailable"));
         BizException failure = assertThrows(BizException.class, () -> service.findNoteDetail(request));
         assertEquals("NOTE-20012", failure.getErrorCode());
-        verify(cache, never()).set(anyString(), anyString(), anyLong(), any(TimeUnit.class));
+        verify(redis, never()).execute(any(org.springframework.data.redis.core.script.RedisScript.class),
+                anyList(), anyString(), anyString(), anyLong());
     }
 
     /** 作者资料无缓存且查询失败时返回明确错误。 */
@@ -187,5 +191,152 @@ class NoteDetailTest {
         assertEquals("缓存正文", detail.getContent());
         assertFalse(detail.getFollowing());
         verifyNoInteractions(users, contents, relations);
+    }
+    @Test
+    void invalidationWhileDetailIsLoadingPreventsLocalRefill() throws Exception {
+        var reading = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(contents.findNoteContent("content-id")).thenAnswer(call -> {
+            reading.countDown();
+            assertTrue(release.await(2, TimeUnit.SECONDS));
+            return "旧正文";
+        });
+        var caller = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var detail = caller.submit(() -> service.findNoteDetail(request));
+            assertTrue(reading.await(2, TimeUnit.SECONDS));
+            service.deleteNoteLocalCache(note.getId());
+            release.countDown();
+            assertEquals("旧正文", detail.get(3, TimeUnit.SECONDS).getData().getContent());
+            assertNull(localCache.getIfPresent(note.getId()));
+        } finally {
+            release.countDown();
+            caller.shutdownNow();
+        }
+    }
+    @Test
+    void queuedOldRedisRefillIsRejectedAfterOutboxInvalidation() {
+        String port = System.getenv("NOTE_TEST_REDIS_PORT");
+        Assumptions.assumeTrue(port != null, "独立测试 Redis 未启动");
+        var factory = new org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory(
+                "127.0.0.1", Integer.parseInt(port));
+        factory.afterPropertiesSet();
+        var realRedis = new com.quanxiaoha.xiaohashu.note.biz.config.RedisTemplateConfig().redisTemplate(factory);
+        var keys = java.util.List.of(
+                com.quanxiaoha.xiaohashu.note.biz.constant.RedisKeyConstants.buildNoteDetailKey(note.getId()),
+                com.quanxiaoha.xiaohashu.note.biz.constant.RedisKeyConstants.buildNoteDetailRefillKey(note.getId()));
+        try {
+            realRedis.delete(keys);
+            ReflectionTestUtils.setField(service, "redisTemplate", realRedis);
+            var rebuild = spy(executor);
+            doReturn(mock(java.util.concurrent.Future.class)).when(rebuild).submit(any(Runnable.class));
+            ReflectionTestUtils.setField(service, "threadPoolTaskExecutor", rebuild);
+            assertEquals("正文", service.findNoteDetail(request).getData().getContent());
+
+            var tasks = mock(NoteEventOutboxMapper.class);
+            var outbox = new com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteOutboxPublisher();
+            var rocket = mock(org.apache.rocketmq.spring.core.RocketMQTemplate.class);
+            var sent = new org.apache.rocketmq.client.producer.SendResult();
+            sent.setSendStatus(org.apache.rocketmq.client.producer.SendStatus.SEND_OK);
+            when(rocket.syncSend(anyString(), (Object) eq(note.getId()))).thenReturn(sent);
+            when(tasks.candidates()).thenReturn(java.util.List.of(
+                    com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteEventOutboxDO.builder()
+                            .id(1L).noteId(note.getId()).eventType("CACHE_INVALIDATE").build()));
+            when(tasks.claim(eq(1L), anyString())).thenReturn(1);
+            ReflectionTestUtils.setField(outbox, "outboxMapper", tasks);
+            ReflectionTestUtils.setField(outbox, "rocketMQTemplate", rocket);
+            ReflectionTestUtils.setField(outbox, "redisTemplate",
+                    new org.springframework.data.redis.core.StringRedisTemplate(factory));
+            outbox.scan();
+            service.deleteNoteLocalCache(note.getId());
+            verify(tasks).sent(eq(1L), anyString());
+
+            var refill = ArgumentCaptor.forClass(Runnable.class);
+            verify(rebuild).submit(refill.capture());
+            when(contents.findNoteContent("content-id")).thenReturn("新版正文");
+            assertEquals("新版正文", service.findNoteDetail(request).getData().getContent());
+            // 新查询已创建新令牌，旧任务仍不能回填。
+            refill.getValue().run();
+            assertNull(realRedis.opsForValue().get(keys.get(0)));
+            verify(rebuild, times(2)).submit(refill.capture());
+            refill.getValue().run();
+            assertEquals("新版正文", JsonUtils.parseObject(
+                    (String) realRedis.opsForValue().get(keys.get(0)), FindNoteDetailRspVO.class).getContent());
+        } finally {
+            realRedis.delete(keys);
+            factory.destroy();
+        }
+    }
+
+    @Test
+    void reusedRpcThreadReceivesOnlyCurrentRequestIdentity() throws Exception {
+        var rpc = new ThreadPoolTaskExecutor();
+        rpc.setCorePoolSize(1);
+        rpc.setMaxPoolSize(1);
+        rpc.initialize();
+        ReflectionTestUtils.setField(service, "threadPoolTaskExecutor", rpc);
+        var identities = new java.util.ArrayList<Long>();
+        when(contents.findNoteContent("content-id")).thenAnswer(call -> {
+            identities.add(LoginUserContextHolder.getUserId());
+            return "正文";
+        });
+        try {
+            for (Long user : java.util.Arrays.asList(30L, 31L, null)) {
+                LoginUserContextHolder.remove();
+                if (user != null) LoginUserContextHolder.setUserId(user);
+                service.deleteNoteLocalCache(note.getId());
+                service.findNoteDetail(request);
+                assertNull(rpc.submit(LoginUserContextHolder::getUserId).get(2, TimeUnit.SECONDS));
+            }
+            assertEquals(java.util.Arrays.asList(30L, 31L, null), identities);
+        } finally {
+            rpc.shutdown();
+        }
+    }
+
+    @Test
+    void callerRunsKeepsRequestIdentity() {
+        var rpc = new ThreadPoolTaskExecutor();
+        rpc.setCorePoolSize(1);
+        rpc.setMaxPoolSize(1);
+        rpc.setQueueCapacity(0);
+        rpc.setRejectedExecutionHandler(new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+        rpc.initialize();
+        var release = new CountDownLatch(1);
+        ReflectionTestUtils.setField(service, "threadPoolTaskExecutor", rpc);
+        Thread caller = Thread.currentThread();
+        when(contents.findNoteContent("content-id")).thenAnswer(call -> {
+            assertSame(caller, Thread.currentThread());
+            assertEquals(30L, LoginUserContextHolder.getUserId());
+            return "正文";
+        });
+        try {
+            rpc.submit(() -> release.await(5, TimeUnit.SECONDS));
+            assertEquals("正文", service.findNoteDetail(request).getData().getContent());
+            assertEquals(30L, LoginUserContextHolder.getUserId());
+        } finally {
+            release.countDown();
+            rpc.shutdown();
+        }
+    }
+
+    @Test
+    void feignTimeoutsBindByClientContextId() {
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            context.register(FeignPropertiesTestConfig.class,
+                    com.quanxiaoha.xiaohashu.note.biz.config.ThreadPoolConfig.class);
+            context.refresh();
+            var config = context.getBean(org.springframework.cloud.openfeign.FeignClientProperties.class).getConfig();
+            java.util.Map.of("xiaohashu-user", 2000, "xiaohashu-kv", 2500, "counts", 1500,
+                    "noteRelationClient", 1500).forEach((name, readTimeout) -> {
+                assertEquals(500, config.get(name).getConnectTimeout());
+                assertEquals(readTimeout, config.get(name).getReadTimeout());
+            });
+        }
+    }
+
+    @org.springframework.boot.context.properties.EnableConfigurationProperties(
+            org.springframework.cloud.openfeign.FeignClientProperties.class)
+    static class FeignPropertiesTestConfig {
     }
 }

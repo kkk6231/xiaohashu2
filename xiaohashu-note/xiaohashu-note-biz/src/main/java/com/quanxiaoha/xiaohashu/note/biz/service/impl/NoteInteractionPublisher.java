@@ -7,8 +7,6 @@ import com.quanxiaoha.framework.common.util.JsonUtils;
 import com.quanxiaoha.xiaohashu.count.api.event.NoteInteractionEvent;
 import com.quanxiaoha.xiaohashu.note.biz.constant.RedisKeyConstants;
 import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteDO;
-import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteLikeDO;
-import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteCollectionDO;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteDOMapper;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteLikeDOMapper;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteCollectionDOMapper;
@@ -27,8 +25,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.stereotype.Service;
-import java.time.Duration;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -43,7 +39,7 @@ public class NoteInteractionPublisher {
     private static final long PENDING_SECONDS = 60;
     @Resource
     private RocketMQTemplate rocketMQTemplate;
-    @Resource
+    @Resource(name = "stringRedisTemplate")
     private StringRedisTemplate redisTemplate;
     @Resource
     private NoteDOMapper noteMapper;
@@ -70,32 +66,39 @@ public class NoteInteractionPublisher {
         String listKey = like ? RedisKeyConstants.buildUserNoteLikeZSetKey(userId)
                 : RedisKeyConstants.buildUserNoteCollectZSetKey(userId);
         String pendingKey = listKey + ":pending:" + noteId;
-        String previousPending = redisTemplate.opsForValue().get(pendingKey);
-        boolean active = isActive(userId, noteId, like, listKey, previousPending);
-        if (active == targetState) {
-            if (like) {
-                throw new BizException(targetState ? ResponseCodeEnum.NOTE_ALREADY_LIKED : ResponseCodeEnum.NOTE_NOT_LIKED);
-            }
-            throw new BizException(targetState ? ResponseCodeEnum.NOTE_ALREADY_COLLECTED : ResponseCodeEnum.NOTE_NOT_COLLECTED);
-        }
-        String eventId = UUID.randomUUID().toString();
         String cacheVersionKey = listKey + ":version";
-        try {
-            // 先登记版本，初始化缓存中途失败时也能按版本安全失效。
-            redisTemplate.opsForValue().set(cacheVersionKey, eventId, Duration.ofSeconds(CACHE_SECONDS));
-            if (targetState) {
-                initializeRecentList(userId, like, listKey);
-                executeCacheScript("interaction-zset-add.lua", listKey, cacheVersionKey, pendingKey,
-                        String.valueOf(noteId), String.valueOf(System.currentTimeMillis()),
-                        String.valueOf(RECENT_INTERACTION_CACHE_LIMIT), String.valueOf(CACHE_SECONDS), eventId,
-                        String.valueOf(PENDING_SECONDS));
-            } else {
-                executeCacheScript("interaction-zset-remove.lua", listKey, cacheVersionKey, pendingKey,
-                        String.valueOf(noteId), eventId, String.valueOf(CACHE_SECONDS), String.valueOf(PENDING_SECONDS));
+        String eventId = UUID.randomUUID().toString();
+        String previousPending = redisTemplate.opsForValue().get(pendingKey);
+        int attempts = 0;
+        while (true) {
+            if (isActive(userId, noteId, like, previousPending) == targetState) {
+                if (like) {
+                    throw new BizException(targetState ? ResponseCodeEnum.NOTE_ALREADY_LIKED : ResponseCodeEnum.NOTE_NOT_LIKED);
+                }
+                throw new BizException(targetState ? ResponseCodeEnum.NOTE_ALREADY_COLLECTED : ResponseCodeEnum.NOTE_NOT_COLLECTED);
             }
-        } catch (RuntimeException exception) {
-            invalidateRejectedCache(listKey, cacheVersionKey, pendingKey, eventId, previousPending);
-            throw exception;
+            String expected = previousPending == null ? "" : previousPending;
+            Long claimed;
+            try {
+                claimed = targetState
+                        ? executeCacheScript("interaction-zset-add.lua", listKey, cacheVersionKey, pendingKey,
+                                String.valueOf(noteId), String.valueOf(System.currentTimeMillis()),
+                                String.valueOf(RECENT_INTERACTION_CACHE_LIMIT), String.valueOf(CACHE_SECONDS), eventId,
+                                String.valueOf(PENDING_SECONDS), expected)
+                        : executeCacheScript("interaction-zset-remove.lua", listKey, cacheVersionKey, pendingKey,
+                                String.valueOf(noteId), eventId, String.valueOf(CACHE_SECONDS),
+                                String.valueOf(PENDING_SECONDS), expected);
+            } catch (RuntimeException exception) {
+                invalidateRejectedCache(listKey, cacheVersionKey, pendingKey, eventId, previousPending);
+                throw exception;
+            }
+            if (Objects.equals(claimed, 1L)) {
+                break;
+            }
+            if (!Objects.equals(claimed, 0L) || ++attempts == 4) {
+                throw new BizException(ResponseCodeEnum.SYSTEM_ERROR);
+            }
+            previousPending = redisTemplate.opsForValue().get(pendingKey);
         }
         NoteInteractionEvent event = NoteInteractionEvent.builder()
                 .eventId(eventId)
@@ -168,39 +171,15 @@ public class NoteInteractionPublisher {
         return redisTemplate.execute(script, List.of(listKey, versionKey, pendingKey), (Object[]) arguments);
     }
 
-    /** 最近列表命中可快速判断；其余情况通过事实表确认。 */
-    private boolean isActive(long userId, long noteId, boolean like, String listKey, String pending) {
+    /** 短期状态优先；过期后以事实表为准，最近列表只用于展示。 */
+    private boolean isActive(long userId, long noteId, boolean like, String pending) {
         if (pending != null && pending.endsWith(":1")) {
             return true;
         }
         if (pending != null && pending.endsWith(":0")) {
             return false;
         }
-        if (redisTemplate.opsForZSet().score(listKey, String.valueOf(noteId)) != null) {
-            return true;
-        }
-        // 最近列表仅保留部分记录，未命中不能判定未互动，必须查询事实表。
         return like ? likeMapper.selectCountByUserIdAndNoteId(userId, noteId) > 0
                 : collectionMapper.selectCountByUserIdAndNoteId(userId, noteId) > 0;
     }
-
-    /** 缓存不存在时从数据库恢复最近互动记录。 */
-    private void initializeRecentList(long userId, boolean like, String listKey) {
-        if (Boolean.TRUE.equals(redisTemplate.hasKey(listKey))) {
-            return;
-        }
-        if (like) {
-            List<NoteLikeDO> rows = likeMapper.selectLikedByUserIdAndLimit(userId, RECENT_INTERACTION_CACHE_LIMIT);
-            for (NoteLikeDO row : rows) {
-                redisTemplate.opsForZSet().add(listKey, String.valueOf(row.getNoteId()), row.getCreateTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli());
-            }
-        } else {
-            List<NoteCollectionDO> rows = collectionMapper.selectCollectedByUserIdAndLimit(userId,
-                    RECENT_INTERACTION_CACHE_LIMIT);
-            for (NoteCollectionDO row : rows) {
-                redisTemplate.opsForZSet().add(listKey, String.valueOf(row.getNoteId()), row.getCreateTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli());
-            }
-        }
-    }
-
 }

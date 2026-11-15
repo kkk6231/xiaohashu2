@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
+import org.springframework.data.redis.core.script.RedisScript;
 import static org.mockito.Mockito.*;
 
 class NoteCacheInvalidationTest {
@@ -21,7 +22,7 @@ class NoteCacheInvalidationTest {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         RocketMQTemplate mq = mock(RocketMQTemplate.class);
         NoteOutboxPublisher publisher = publisher(mapper, redis, mq);
-        when(redis.delete(anyString())).thenThrow(new IllegalStateException("redis unavailable"));
+        when(redis.execute(any(RedisScript.class), anyList())).thenThrow(new IllegalStateException("redis unavailable"));
         publisher.scan();
         verify(mapper).failed(eq(7L), anyString());
         verify(mapper, never()).sent(anyLong(), anyString());
@@ -40,7 +41,8 @@ class NoteCacheInvalidationTest {
         when(mq.syncSend(anyString(), (Object) eq(10L))).thenReturn(result);
         publisher.scan();
         var order = inOrder(redis, mq, mapper);
-        order.verify(redis).delete(RedisKeyConstants.buildNoteDetailKey(10L));
+        order.verify(redis).execute(any(RedisScript.class), eq(List.of(
+                RedisKeyConstants.buildNoteDetailKey(10L), RedisKeyConstants.buildNoteDetailRefillKey(10L))));
         order.verify(mq).syncSend(anyString(), (Object) eq(10L));
         order.verify(mapper).sent(eq(7L), anyString());
     }
