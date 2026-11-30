@@ -21,8 +21,6 @@ public class RelationProperties {
     private long lockLeaseMillis = 30000;
     /** 锁竞争最多等待时间，单位：毫秒；超时仍明确失败，不能假报成功 */
     private long lockWaitMillis = 200;
-    /** 消息领取租约，单位：毫秒 */
-    private long outboxLeaseMillis = 30000;
     /** MQ 发送超时，单位：毫秒 */
     private long sendTimeoutMillis = 5000;
     /** 每次扫描的最大关系数 */
@@ -38,7 +36,6 @@ public class RelationProperties {
                 || lockLeaseMillis < 3000
                 || lockWaitMillis < 0 || lockWaitMillis > 5000
                 || sendTimeoutMillis < 1
-                || outboxLeaseMillis <= sendTimeoutMillis * 2
                 || dispatchBatchSize < 1
                 || databaseQueryPermitsPerSecond <= 0) {
             throw new IllegalArgumentException("用户关系服务配置不合法，请检查容量、租约和超时设置");

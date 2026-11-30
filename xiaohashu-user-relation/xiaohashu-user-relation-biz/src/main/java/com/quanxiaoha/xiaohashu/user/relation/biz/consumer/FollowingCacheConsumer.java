@@ -15,8 +15,7 @@ import org.springframework.stereotype.Component;
 @Component
 @RocketMQMessageListener(
         topic = MQConstants.TOPIC_RELATION_CHANGED,
-        consumerGroup = "relation-following-cache-v1",
-        consumeMode = ConsumeMode.ORDERLY)
+        consumerGroup = "relation-following-cache-v1")
 public class FollowingCacheConsumer implements RocketMQListener<String> {
     @Resource
     private ObjectMapper objectMapper;
@@ -24,7 +23,8 @@ public class FollowingCacheConsumer implements RocketMQListener<String> {
     private RelationListCache relationListCache;
 
     /**
-     * 顺序消费一条关系变更事件，按主库当前状态增量维护关注列表缓存。
+     * 消费一条关系变更事件，按主库当前状态增量维护关注列表缓存。
+     * 事件可并发处理，旧消息到达时仍以主库最新状态为准。
      * 事件只当作触发信号，真正的状态以数据库为准。
      */
     @Override

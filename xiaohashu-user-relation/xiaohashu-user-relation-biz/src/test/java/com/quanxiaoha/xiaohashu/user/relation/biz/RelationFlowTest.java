@@ -42,7 +42,6 @@ class RelationFlowTest {
     static RelationDatabaseRateLimiter databaseRateLimiter;
     static RelationProperties properties;
     static ObjectMapper json;
-    RelationOutboxPublisher publisher;
     RelationCommandService commands;
 
     @BeforeAll
@@ -93,7 +92,6 @@ class RelationFlowTest {
         jdbc.update("DELETE FROM t_follower");
         Set<String> keys = redis.keys("relation:*");
         if (keys != null && !keys.isEmpty()) redis.delete(keys);
-        publisher = mock(RelationOutboxPublisher.class);
         commands =
                 wire(
                         RelationCommandService.class,
@@ -101,7 +99,6 @@ class RelationFlowTest {
                         outbox,
                         tx,
                         locks,
-                        publisher,
                         properties,
                         json, jdbc);
     }
@@ -169,11 +166,10 @@ class RelationFlowTest {
         assertEquals(
                 3, jdbc.queryForObject("SELECT COUNT(*) FROM t_relation_outbox", Integer.class));
         assertEquals(3, relations.following(10, 20).getVersion());
-        verify(publisher, times(3)).wake(anyLong());
     }
 
     @Test
-    void outboxFailureRollsBackSourceAndDoesNotWakePublisher() {
+    void outboxFailureRollsBackSource() {
         RelationOutboxDOMapper broken = mock(RelationOutboxDOMapper.class);
         when(broken.insert(any())).thenThrow(new IllegalStateException("disk unavailable"));
         var command =
@@ -183,36 +179,31 @@ class RelationFlowTest {
                         broken,
                         tx,
                         locks,
-                        publisher,
                         properties,
                         json, jdbc);
         assertThrows(IllegalStateException.class, () -> command.change(10, 20, true));
         assertNull(relations.following(10, 20));
-        verifyNoInteractions(publisher);
     }
 
     @Test
-    void claimBlocksLaterVersionsAndRejectsExpiredOwnerAcknowledgement() {
+    void claimIsAtomicAndTimedOutSendingRecordCanBeReclaimed() {
         commands.change(10, 20, true);
         commands.change(10, 20, false);
-        long id = relations.following(10, 20).getId();
-        var first =
-                tx.execute(
-                        s -> {
-                            var h = outbox.head(id);
-                            assertEquals(1, outbox.claim(h.getEventId(), "old", 1000000));
-                            return h;
-                        });
-        assertTrue(outbox.candidates(100).isEmpty());
-        assertEquals(first.getEventId(), outbox.head(id).getEventId());
+        List<RelationOutboxDO> candidates = outbox.candidates(100);
+        assertEquals(2, candidates.size());
+        RelationOutboxDO first = candidates.get(0);
+
+        // 状态条件更新保证同一时刻只有一个扫描器能领取成功。
+        assertEquals(1, outbox.claim(first.getEventId(), 1000000));
+        assertEquals(0, outbox.claim(first.getEventId(), 1000000));
+
+        // 模拟投递实例宕机，发送回收时间到期后允许其他扫描器重新领取。
         jdbc.update(
                 "UPDATE t_relation_outbox SET"
-                    + " lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(3)) WHERE event_id=?",
+                    + " next_retry_time=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(3)) WHERE event_id=?",
                 first.getEventId());
-        assertEquals(1, outbox.claim(first.getEventId(), "new", 1000000));
-        assertEquals(0, outbox.sent(first.getEventId(), "old"));
-        assertEquals(1, outbox.sent(first.getEventId(), "new"));
-        assertEquals(2, outbox.head(id).getRelationVersion());
+        assertEquals(1, outbox.claim(first.getEventId(), 1000000));
+        assertEquals(1, outbox.sent(first.getEventId()));
     }
 
     @Test

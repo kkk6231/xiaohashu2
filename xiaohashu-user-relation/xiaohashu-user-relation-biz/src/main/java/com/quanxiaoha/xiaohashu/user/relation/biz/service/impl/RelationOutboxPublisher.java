@@ -1,72 +1,53 @@
 package com.quanxiaoha.xiaohashu.user.relation.biz.service.impl;
 
-import com.quanxiaoha.xiaohashu.user.relation.biz.constant.MQConstants;
 import com.quanxiaoha.xiaohashu.user.relation.biz.config.RelationProperties;
-import com.quanxiaoha.xiaohashu.user.relation.biz.domain.dataobject.*;
+import com.quanxiaoha.xiaohashu.user.relation.biz.constant.MQConstants;
+import com.quanxiaoha.xiaohashu.user.relation.biz.domain.dataobject.RelationOutboxDO;
 import com.quanxiaoha.xiaohashu.user.relation.biz.domain.mapper.RelationOutboxDOMapper;
-import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.client.producer.SendResult;
-import org.springframework.messaging.Message;
-import java.util.List;
+import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.UUID;
-import java.util.concurrent.*;
+import java.util.List;
 
 /**
- * @description: 本地消息投递，即时触发和定时扫描共用领取、发送及重试流程。
+ * 关系 Outbox 投递器。
+ * 定时扫描已提交的本地消息，原子领取后发送到 RocketMQ，失败时保留事件等待重试。
  */
 @Component
 @Slf4j
 public class RelationOutboxPublisher {
+    /** 发送失败后的固定重试间隔，避免 MQ 故障时频繁请求 Broker。 */
+    private static final int RETRY_DELAY_SECONDS = 30;
+    /** 发送中状态的回收时间为 MQ 发送超时的三倍。 */
+    private static final int RECOVERY_TIMEOUT_MULTIPLIER = 3;
+    /** 毫秒转微秒时使用的换算系数。 */
+    private static final long MICROS_PER_MILLISECOND = 1000L;
 
     @Resource
     private RelationOutboxDOMapper relationOutboxDOMapper;
-    @Resource
-    private TransactionTemplate transactionTemplate;
     @Resource
     private RocketMQTemplate rocketMQTemplate;
     @Resource
     private RelationProperties relationProperties;
 
-    // 有界队列只承担即时投递优化，队列已满时由数据库扫描兜底
-    private final ExecutorService publishExecutor = new ThreadPoolExecutor(
-            2, 2, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(256),
-            this::createPublishThread, new ThreadPoolExecutor.AbortPolicy());
-
     /**
-     * 创建投递线程，设为守护线程，避免阻塞应用关闭。
+     * 按固定间隔扫描待发送事件。
+     * 多实例可能扫描到同一条记录，后续的状态条件更新保证只有一个实例领取成功。
      */
-    private Thread createPublishThread(Runnable publishTask) {
-        Thread publishThread = new Thread(publishTask, "relation-outbox");
-        publishThread.setDaemon(true);
-        return publishThread;
-    }
-
-    /** 事务提交后调用，提交一次异步投递任务。 */
-    public void wake(long relationId) {
-        try {
-            publishExecutor.execute(() -> publish(relationId));
-        } catch (RejectedExecutionException exception) {
-            // 消息已经持久化，线程池拒绝任务不影响关系操作结果
-            log.debug("==> 关系消息投递线程池繁忙，等待定时扫描，relationId: {}", relationId);
-        }
-    }
-
-    /** 扫描已到重试时间的消息，以及租约过期的发送中消息。 */
     @Scheduled(fixedDelayString = "${relation.scan-delay-millis:1000}")
     public void scan() {
         try {
-            List<Long> relationIds = relationOutboxDOMapper.candidates(relationProperties.getDispatchBatchSize());
-            for (Long relationId : relationIds) {
-                wake(relationId);
+            List<RelationOutboxDO> candidates = relationOutboxDOMapper.candidates(
+                    relationProperties.getDispatchBatchSize());
+            for (RelationOutboxDO candidate : candidates) {
+                publish(candidate);
             }
         } catch (Exception exception) {
             log.error("==> 扫描关系本地消息失败", exception);
@@ -74,100 +55,50 @@ public class RelationOutboxPublisher {
     }
 
     /**
-     * 领取当前关系的最早待发版本，再发送 MQ。
-     * 领取事务在发送前结束，避免等待 Broker 时持有数据库锁。
+     * 原子领取并发送一条 Outbox 事件。
+     * 领取成功后会把下次可处理时间推迟，投递实例宕机时可由后续扫描重新领取。
      */
-    public void publish(long relationId) {
-        try {
-            RelationOutboxDO outboxDO = transactionTemplate.execute(transactionStatus -> claimPendingMessage(relationId));
-            if (outboxDO == null) {
-                return;
-            }
-            sendClaimedMessage(outboxDO);
-        } catch (Exception exception) {
-            // 领取或状态回写失败时，不删除本地消息，后续扫描会重新处理
-            log.error("==> 关系消息投递失败，relationId: {}", relationId, exception);
-        }
-    }
-
-    /**
-     * 在当前关系下领取最早的一条未发送事件。
-     * head 语句自带 FOR UPDATE：并发线程在这里串行，后到的看到 status=1 就领不到；
-     * 再用 claimToken + 租约标记“发送中”。只能按版本顺序推进，前一条没发出去就不能跳过它。
-     *
-     * @return 领取到的事件；没有可发消息或领取失败时返回 null
-     */
-    private RelationOutboxDO claimPendingMessage(long relationId) {
-        RelationOutboxDO pendingMessage = relationOutboxDOMapper.head(relationId);
-        if (pendingMessage == null) {
-            return null;
-        }
-
-        String claimToken = UUID.randomUUID().toString();
-        long leaseMicros = relationProperties.getOutboxLeaseMillis() * 1000;
-        int updatedCount = relationOutboxDOMapper.claim(pendingMessage.getEventId(), claimToken, leaseMicros);
+    private void publish(RelationOutboxDO outboxDO) {
+        long recoveryMicros = relationProperties.getSendTimeoutMillis()
+                * RECOVERY_TIMEOUT_MULTIPLIER * MICROS_PER_MILLISECOND;
+        int updatedCount = relationOutboxDOMapper.claim(outboxDO.getEventId(), recoveryMicros);
         if (updatedCount != 1) {
-            // 前序消息仍在发送或尚未到重试时间，不能跳过它领取后一版本
-            return null;
+            return;
         }
-        pendingMessage.setClaimToken(claimToken);
-        return pendingMessage;
+        sendClaimedMessage(outboxDO);
     }
 
     /**
-     * 发送一条已领取的事件，并按 claimToken 回写发送状态。
-     * 只有 Broker 明确返回 SEND_OK 才算发送成功；超时、异常一律按“结果不确定”处理，
-     * 消息保留等待重试。发送成功后继续唤醒下一条，让同一关系的事件串行推进。
+     * 同步发送已领取的事件。
+     * 只有 Broker 明确返回 SEND_OK 才标记成功，超时和异常均保留事件等待重试。
      */
     private void sendClaimedMessage(RelationOutboxDO outboxDO) {
         try {
             Message<String> message = MessageBuilder.withPayload(outboxDO.getPayload())
                     .setHeader("KEYS", String.valueOf(outboxDO.getEventId()))
                     .build();
-            String hashKey = String.valueOf(outboxDO.getRelationId());
-            SendResult sendResult = rocketMQTemplate.syncSendOrderly(
-                    MQConstants.TOPIC_RELATION_CHANGED, message, hashKey, relationProperties.getSendTimeoutMillis());
-
-            // 超时和非 SEND_OK 均按结果不确定处理，不能提前标记发送成功
+            SendResult sendResult = rocketMQTemplate.syncSend(
+                    MQConstants.TOPIC_RELATION_CHANGED,
+                    message,
+                    relationProperties.getSendTimeoutMillis());
             if (sendResult == null || sendResult.getSendStatus() != SendStatus.SEND_OK) {
-                throw new IllegalStateException("Broker 未确认消息发送成功");
+                throw new IllegalStateException("Broker 未确认关系消息发送成功");
             }
-            // 发送成功但回写失败时，扫描器可能再次发送，因此消费者必须支持重复消息
-            // claimToken 保证租约过期的旧任务无法修改新持有者的发送状态
-            int updatedCount = relationOutboxDOMapper.sent(outboxDO.getEventId(), outboxDO.getClaimToken());
-            if (updatedCount == 1) {
-                wake(outboxDO.getRelationId());
-            }
+            relationOutboxDOMapper.sent(outboxDO.getEventId());
         } catch (Exception exception) {
             recordSendFailure(outboxDO, exception);
         }
     }
 
-    /**
-     * 记录一次发送失败，并按 1、2、4…最长 300 秒的间隔退避。
-     * 这里只改状态和下次重试时间：消息永不删除，也不存在“重试够了就丢弃”的分支。
-     *
-     * @param outboxDO  本次领取到的事件
-     * @param exception 发送失败或结果不确定的原因
-     */
+    /** 记录发送失败并设置固定重试时间，不删除本地消息。 */
     private void recordSendFailure(RelationOutboxDO outboxDO, Exception exception) {
-        // 重试间隔按 1、2、4……秒增长，保持与已有退避策略一致
-        int retryExponent = Math.min(outboxDO.getRetryCount(), 8);
-        int retryDelaySeconds = Math.min(300, 1 << retryExponent);
         String errorMessage = exception.toString();
         if (errorMessage.length() > 500) {
             errorMessage = errorMessage.substring(0, 500);
         }
-        // 这里只记录发送失败或结果不确定，不删除消息，也不设“重试耗尽即丢弃”的分支
-        relationOutboxDOMapper.failed(outboxDO.getEventId(), outboxDO.getClaimToken(), retryDelaySeconds, errorMessage);
-        log.warn("==> 关系消息发送结果不确定，保留消息等待重试，eventId: {}", outboxDO.getEventId(), exception);
-    }
-
-    /**
-     * 应用关闭时停止接收新的投递任务，已提交到线程池的任务继续执行。
-     */
-    @PreDestroy
-    public void close() {
-        publishExecutor.shutdown();
+        relationOutboxDOMapper.failed(
+                outboxDO.getEventId(), RETRY_DELAY_SECONDS, errorMessage);
+        log.warn("==> 关系消息发送失败，保留消息等待重试，eventId: {}",
+                outboxDO.getEventId(), exception);
     }
 }

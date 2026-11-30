@@ -1,17 +1,27 @@
 package com.quanxiaoha.xiaohashu.user.relation.biz;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
-
 import com.quanxiaoha.xiaohashu.user.relation.biz.config.RelationProperties;
 import com.quanxiaoha.xiaohashu.user.relation.biz.domain.dataobject.RelationOutboxDO;
 import com.quanxiaoha.xiaohashu.user.relation.biz.domain.mapper.RelationOutboxDOMapper;
 import com.quanxiaoha.xiaohashu.user.relation.biz.service.impl.RelationOutboxPublisher;
-
-import org.apache.rocketmq.client.producer.*;
+import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.Test;
-import org.springframework.transaction.support.*;
+import org.springframework.messaging.Message;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.List;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class RelationPublisherTest {
     @Test
@@ -29,76 +39,40 @@ class RelationPublisherTest {
         run(null, false);
     }
 
+    /** 通过扫描入口验证领取、发送和状态回写的完整流程。 */
     private void run(SendStatus status, boolean sent) {
         RelationOutboxDOMapper mapper = mock(RelationOutboxDOMapper.class);
         RocketMQTemplate mq = mock(RocketMQTemplate.class);
-        TransactionTemplate tx = mock(TransactionTemplate.class);
-        when(tx.execute(any()))
-                .thenAnswer(
-                        i ->
-                                ((TransactionCallback<?>) i.getArgument(0))
-                                        .doInTransaction(new SimpleTransactionStatus()));
+        RelationProperties properties = new RelationProperties();
         RelationOutboxDO row = RelationOutboxDO.builder()
                 .eventId(1L)
                 .relationId(2L)
                 .retryCount(0)
                 .payload("{}")
                 .build();
-        when(mapper.head(2)).thenReturn(row);
-        when(mapper.claim(eq(1L), anyString(), anyLong())).thenReturn(1);
+        when(mapper.candidates(properties.getDispatchBatchSize())).thenReturn(List.of(row));
+        when(mapper.claim(eq(1L), anyLong())).thenReturn(1);
+
         SendResult result = new SendResult();
         result.setSendStatus(status);
-        when(mq.syncSendOrderly(
-                        anyString(),
-                        any(org.springframework.messaging.Message.class),
-                        anyString(),
-                        anyLong()))
-                .thenReturn(result);
+        when(mq.syncSend(anyString(), any(Message.class), anyLong())).thenReturn(result);
         if (status == null) {
-            when(mq.syncSendOrderly(anyString(), any(org.springframework.messaging.Message.class),
-                    anyString(), anyLong())).thenThrow(new IllegalStateException("connection lost"));
+            when(mq.syncSend(anyString(), any(Message.class), anyLong()))
+                    .thenThrow(new IllegalStateException("connection lost"));
         }
-        try (var ignored =
-                new ClosingPublisher(
-                        wire(
-                                RelationOutboxPublisher.class,
-                                mapper,
-                                tx,
-                                mq,
-                                new RelationProperties()))) {
-            ignored.publisher.publish(2);
-            if (sent) {
-                verify(mapper).sent(eq(1L), anyString());
-                verify(mapper, never()).failed(anyLong(), anyString(), anyInt(), anyString());
-            } else {
-                verify(mapper, never()).sent(anyLong(), anyString());
-                verify(mapper).failed(eq(1L), anyString(), anyInt(), anyString());
-            }
-        }
-    }
 
-    record ClosingPublisher(RelationOutboxPublisher publisher) implements AutoCloseable {
-        public void close() {
-            publisher.close();
-        }
-    }
+        RelationOutboxPublisher publisher = new RelationOutboxPublisher();
+        ReflectionTestUtils.setField(publisher, "relationOutboxDOMapper", mapper);
+        ReflectionTestUtils.setField(publisher, "rocketMQTemplate", mq);
+        ReflectionTestUtils.setField(publisher, "relationProperties", properties);
+        publisher.scan();
 
-    private static <T> T wire(Class<T> type, Object... dependencies) {
-        try {
-            T instance = type.getDeclaredConstructor().newInstance();
-            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
-                if (!field.isAnnotationPresent(jakarta.annotation.Resource.class)) continue;
-                Object dependency =
-                        java.util.Arrays.stream(dependencies)
-                                .filter(field.getType()::isInstance)
-                                .findFirst()
-                                .orElseThrow();
-                field.setAccessible(true);
-                field.set(instance, dependency);
-            }
-            return instance;
-        } catch (ReflectiveOperationException exception) {
-            throw new IllegalStateException(exception);
+        if (sent) {
+            verify(mapper).sent(1L);
+            verify(mapper, never()).failed(anyLong(), anyInt(), anyString());
+        } else {
+            verify(mapper, never()).sent(anyLong());
+            verify(mapper).failed(eq(1L), anyInt(), anyString());
         }
     }
 }

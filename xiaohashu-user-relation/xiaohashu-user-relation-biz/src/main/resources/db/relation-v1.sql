@@ -20,8 +20,8 @@ CREATE TABLE t_relation_outbox (
  event_id BIGINT NOT NULL AUTO_INCREMENT, relation_id BIGINT NOT NULL, relation_version BIGINT NOT NULL,
  payload JSON NOT NULL, status TINYINT NOT NULL DEFAULT 0,
  retry_count INT NOT NULL DEFAULT 0, next_retry_time DATETIME(3) NOT NULL,
- lease_until DATETIME(3), claim_token VARCHAR(64), create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
  sent_time DATETIME(3), last_error VARCHAR(500), PRIMARY KEY(event_id),
- KEY idx_pending(status,next_retry_time), KEY idx_lease(status,lease_until),
+ KEY idx_pending(status,next_retry_time),
  UNIQUE KEY uk_relation_version(relation_id,relation_version)
 ) ENGINE=InnoDB;

@@ -14,6 +14,8 @@ import jakarta.annotation.Resource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallbackWithoutResult;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -28,19 +30,23 @@ public class RelationCommandService {
     @Resource
     private TransactionTemplate transactionTemplate;
     @Resource
-    private RelationOutboxPublisher relationOutboxPublisher;
-    @Resource
     private RelationProperties relationProperties;
     @Resource
     private ObjectMapper objectMapper;
 
-    /** 更新关系状态，并在提交成功后触发即时投递。 */
+    /**
+     * 更新关系状态。
+     * 关系事实与 Outbox 事件由同一本地事务提交，事务成功后由定时扫描器统一投递。
+     */
     public boolean change(long fromUserId, long toUserId, boolean followOperation) {
-        Long changedRelationId = null;
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
-                changedRelationId = transactionTemplate.execute(transactionStatus ->
-                        changeInTransaction(fromUserId, toUserId, followOperation));
+                transactionTemplate.execute(new TransactionCallbackWithoutResult() {
+                    @Override
+                    protected void doInTransactionWithoutResult(TransactionStatus transactionStatus) {
+                        changeInTransaction(fromUserId, toUserId, followOperation);
+                    }
+                });
                 break;
             } catch (DuplicateKeyException | OptimisticLockingFailureException exception) {
                 // 唯一键冲突或版本冲突时，前一事务已回滚；下一次 execute 重新读取主库状态
@@ -49,22 +55,18 @@ public class RelationCommandService {
                 }
             }
         }
-        // 即时投递用于降低延迟，定时扫描负责补偿已提交但尚未发送的事件。
-        if (changedRelationId != null) {
-            relationOutboxPublisher.wake(changedRelationId);
-        }
         return followOperation;
     }
 
     /** 在同一事务中修改关系事实并记录 Outbox 事件。 */
-    private Long changeInTransaction(
+    private void changeInTransaction(
             long fromUserId, long toUserId, boolean followOperation) {
         RelationDO relationDO = relationDOMapper.following(fromUserId, toUserId);
         // 已是目标状态时直接返回，避免重复生成关系事件
         boolean alreadyFollowing = relationDO != null
                 && FollowUnfollowTypeEnum.FOLLOW.getCode().equals(relationDO.getType());
         if (alreadyFollowing == followOperation) {
-            return null;
+            return;
         }
 
         // 只有"关注"需要用户行锁：要挡的是跨行约束（关注数上限）；
@@ -102,7 +104,6 @@ public class RelationCommandService {
         }
         // 关系变更和本地消息必须由同一个数据库事务提交
         appendEvent(relationDO);
-        return relationDO.getId();
     }
 
     /** 分配事件 ID 后回填消息体；任一步失败都回滚整笔事务。 */
