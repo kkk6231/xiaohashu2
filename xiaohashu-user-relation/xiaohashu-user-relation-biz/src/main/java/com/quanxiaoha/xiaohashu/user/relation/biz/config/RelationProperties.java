@@ -14,7 +14,7 @@ public class RelationProperties {
     /** 关注人数上限 */
     private int maxFollowing = 2000;
     /** 粉丝列表最大缓存人数；超出这个范围的页直接拒绝，不回源数据库 */
-    private int fansCacheSize = 5000;
+    private int fansCacheSize = 500;
     /** 缓存有效期，单位：秒 */
     private long cacheTtlSeconds = 3600;
     /** 列表缓存锁租约，单位：毫秒 */
