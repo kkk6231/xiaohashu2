@@ -1,0 +1,499 @@
+= 桔子社区本地低资源启动记录
+
+本文记录 2026-12-01 在 Windows 11 开发机上完成桔子社区核心链路启动、排错和资源限制的实际过程。目标是让登录、用户、笔记、点赞、收藏、关注和计数功能在 16 GB 内存的本地电脑上稳定运行，同时保留 IDEA 调试能力。
+
+最终采用全本地低资源方案。2 核 2 GB 的阿里云 ECS 暂不承载项目组件：它无法为 Cassandra、RocketMQ 或 Nacos 与 MySQL 的组合保留足够安全余量，而仅迁移 MySQL 只能释放约 400 MB 本地内存，却会增加 SSH 隧道和跨网访问成本。
+
+[NOTE]
+====
+本文不保存真实数据库密码、阿里云密钥或内部调用令牌。命令中的占位符必须替换为本机值，且不得提交真实凭据。
+====
+
+== 运行环境
+
+[options="header"]
+|===
+|项目
+|配置
+|操作系统
+|Windows 11
+|CPU
+|Intel i5-9300H
+|内存
+|16 GB
+|JDK
+|17.0.1
+|开发工具
+|IntelliJ IDEA 2025.2
+|容器环境
+|Docker Desktop，4 CPU，约 8 GB 内存上限
+|后端工作目录
+|`D:\360极速浏览器X下载\xiaohashu2`
+|前端工作目录
+|`D:\360极速浏览器X下载\xiaohashu2\xiaohashu-vue3`
+|===
+
+
+== 最终运行范围
+
+=== 核心中间件
+
+[options="header"]
+|===
+|容器
+|版本
+|端口
+|容器内存上限
+|最终实测内存
+|`mysql8.0`
+|MySQL 8.0.27
+|3306
+|768 MiB
+|412.2 MiB
+|`redis`
+|Redis 7.2.3
+|6379
+|256 MiB
+|11.5 MiB
+|`nacos`
+|Nacos 2.2.3
+|8848、9848、9849
+|768 MiB
+|608.3 MiB
+|`rocketmq-namesrv`
+|RocketMQ 5.3.1
+|9876
+|512 MiB
+|231.6 MiB
+|`rocketmq-broker`
+|RocketMQ 5.3.1
+|10909、10911 等
+|1 GiB
+|793.5 MiB
+|`zookeeper`
+|ZooKeeper 3.5.6
+|2181
+|384 MiB
+|138 MiB
+|`cassandra-tuned`
+|Cassandra 5.0.8
+|9042
+|1.25 GiB
+|917.7 MiB
+|===
+
+
+以上 Docker 容器在最终快照中合计约 3.04 GiB。实测值是单次空闲/轻载快照，不是峰值，也不能替代长期监控。
+
+=== 核心 Spring Boot 服务
+
+[options="header"]
+|===
+|启动类/服务
+|端口
+|VM options
+|最终实测工作集
+|Gateway
+|8000
+|`-Xms64m -Xmx256m`
+|245.4 MB
+|Auth
+|8080
+|`-Xms64m -Xmx256m`
+|310.2 MB
+|OSS
+|8081
+|`-Xms64m -Xmx192m`
+|132.7 MB
+|User
+|8082
+|`-Xms64m -Xmx256m`
+|176.1 MB
+|KV
+|8084
+|`-Xms64m -Xmx256m`
+|200.1 MB
+|Distributed ID
+|8085
+|`-Xms64m -Xmx192m`
+|107.6 MB
+|Note
+|8086
+|`-Xms64m -Xmx384m`
+|263.6 MB
+|User Relation
+|8087
+|`-Xms64m -Xmx256m`
+|233.8 MB
+|Count
+|8090
+|`-Xms64m -Xmx256m -Dcount.internal-token=<随机令牌>`
+|232.4 MB
+|===
+
+
+9 个核心 Java 进程最终工作集合计约 1.90 GB，私有内存合计约 2.81 GB。工作集和私有内存口径不同，不应与 JVM `-Xmx` 简单相加。
+
+=== 本轮保持关闭的组件
+
+* Search 服务
+* Elasticsearch
+* Canal
+* Comment 服务（不测试评论链路时）
+* RocketMQ Dashboard
+* 原 Cassandra 容器
+* PostgreSQL、RustFS 等非本项目核心容器
+
+== 第一次准备中间件
+
+=== Cassandra 调整
+
+原 Cassandra 容器在 1.25 GB 限制下发生过 OOM，退出码为 137，旧数据目录也出现损坏。本轮不保留旧业务数据，将旧目录移到备份位置后创建了调优容器：
+
+[source,powershell]
+----
+docker run --name cassandra-tuned `
+  --hostname cassandra-tuned `
+  --env MAX_HEAP_SIZE=512M `
+  --env HEAP_NEWSIZE=100M `
+  --volume "E:\Docker\cassandra\data:/var/lib/cassandra" `
+  --publish 9042:9042 `
+  --memory 1280m `
+  --memory-swap 2560m `
+  --restart no `
+  --detach cassandra:latest
+----
+
+本轮创建并验证了以下 Cassandra 结构：
+
+* Keyspace：`xiaohashu`
+* `note_content(id uuid primary key, content text)`
+* `comment_content(note_id bigint, year_month text, content_id uuid, content text, PRIMARY KEY ((note_id, year_month), content_id))`
+
+验证命令：
+
+[source,powershell]
+----
+docker exec cassandra-tuned cqlsh -e "DESCRIBE KEYSPACE xiaohashu;"
+----
+
+=== Nacos 迁移到 Docker
+
+本地 Nacos 2.2.3 因嵌入式 Derby 恢复失败无法启动，因此改用 Docker Nacos，并将配置持久化到 MySQL 的 `nacos_config` 数据库。
+
+. 使用 `E:\Tools\nacos\conf\mysql-schema.sql` 初始化 `nacos_config`。
+. 创建专用 MySQL 用户 `nacos`，不要使用 root 作为长期连接用户。
+. 创建 Nacos 容器：
+
+[source,powershell]
+----
+docker run --name nacos `
+  --env MODE=standalone `
+  --env SPRING_DATASOURCE_PLATFORM=mysql `
+  --env MYSQL_SERVICE_HOST=host.docker.internal `
+  --env MYSQL_SERVICE_PORT=3306 `
+  --env MYSQL_SERVICE_DB_NAME=nacos_config `
+  --env MYSQL_SERVICE_USER=nacos `
+  --env "MYSQL_SERVICE_PASSWORD=<NACOS_DB_PASSWORD>" `
+  --env "MYSQL_SERVICE_DB_PARAM=characterEncoding=utf8&connectTimeout=1000&socketTimeout=3000&autoReconnect=true&useUnicode=true&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true" `
+  --env JVM_XMS=256m `
+  --env JVM_XMX=384m `
+  --env JVM_XMN=128m `
+  --publish 8848:8848 `
+  --publish 9848:9848 `
+  --publish 9849:9849 `
+  --memory 768m `
+  --memory-swap 1024m `
+  --restart unless-stopped `
+  --detach nacos/nacos-server:v2.2.3
+----
+
+. 创建命名空间 `xiaohashu`。
+. 从旧客户端快照恢复并验证以下 Data ID：
+   - `xiaohashu-auth`
+   - `xiaohashu-auth-dev.yaml`
+   - `xiaohashu-oss-dev.yaml`
+   - `xiaohashu-user-relation-dev.yaml`
+. 使用 `curl.exe --data-urlencode content@<文件>` 发布含中文的配置，避免 PowerShell 表单请求造成中文乱码。
+
+健康检查：
+
+[source,powershell]
+----
+Invoke-RestMethod -Uri "http://127.0.0.1:8848/nacos/v1/console/health/readiness"
+----
+
+=== MySQL 必需数据库
+
+本轮使用以下数据库：
+
+* `xiaohashu`：业务数据
+* `leaf`：分布式号段
+* `nacos_config`：Nacos 配置持久化
+
+`leaf.leaf_alloc` 已验证包含：
+
+* `leaf-segment-test`
+* `leaf-segment-user-id`
+* `leaf-segment-xiaohashu-id`
+
+Comment 服务当前保持关闭，因此本轮未补充 `leaf-segment-comment-id`。
+
+== 每次启动顺序
+
+=== 1. 启动 Docker 中间件
+
+按依赖顺序启动，上一项基本就绪后再启动下一项：
+
+[source,powershell]
+----
+docker start mysql8.0
+docker start redis
+docker start zookeeper
+docker start rocketmq-namesrv
+docker start rocketmq-broker
+docker start cassandra-tuned
+docker start nacos
+----
+
+检查状态：
+
+[source,powershell]
+----
+docker ps
+docker stats --no-stream
+----
+
+关键端口快速检查：
+
+[source,powershell]
+----
+Test-NetConnection 127.0.0.1 -Port 3306
+Test-NetConnection 127.0.0.1 -Port 6379
+Test-NetConnection 127.0.0.1 -Port 8848
+Test-NetConnection 127.0.0.1 -Port 9876
+Test-NetConnection 127.0.0.1 -Port 9042
+Test-NetConnection 127.0.0.1 -Port 2181
+----
+
+=== 2. 启动核心 Java 服务
+
+在 IDEA 中按以下顺序启动：
+
+. Distributed ID，端口 8085
+. KV，端口 8084
+. OSS，端口 8081
+. User，端口 8082
+. Auth，端口 8080
+. Count，端口 8090
+. User Relation，端口 8087
+. Note，端口 8086
+. Gateway，端口 8000
+
+每个服务启动后至少确认：
+
+* 日志包含 `Started ...Application`
+* 对应端口处于 `LISTENING`
+* Nacos `xiaohashu` 命名空间中实例为健康状态
+* 日志没有持续重复的 `ERROR`
+
+端口检查示例：
+
+[source,powershell]
+----
+Get-NetTCPConnection -State Listen |
+  Where-Object LocalPort -in 8000,8080,8081,8082,8084,8085,8086,8087,8090 |
+  Sort-Object LocalPort
+----
+
+=== 3. 启动 Vue 前端
+
+前端已纳入当前仓库的 `xiaohashu-vue3` 目录。Vite 配置会将 `/api` 代理到 `http://127.0.0.1:8000`。
+
+[source,powershell]
+----
+Set-Location -LiteralPath "D:\360极速浏览器X下载\xiaohashu2\xiaohashu-vue3"
+npm install
+npm run dev
+----
+
+保持该终端窗口运行，并使用 Vite 输出的本地地址访问页面，默认通常为 `http://localhost:5173`。
+
+== 本轮故障与修复
+
+=== Cassandra OOM 与数据损坏
+
+现象：原容器退出码 137，旧 system 表数据损坏。
+
+处理：旧目录改名备份，使用 512 MB 堆、100 MB 新生代和 1.25 GiB 容器上限创建 `cassandra-tuned`，随后重建开发数据结构。
+
+=== 本地 Nacos Derby 启动失败
+
+现象：`load derby-schema.sql error`，Derby 恢复过程出现异常。
+
+处理：将旧目录和客户端快照备份，改用 Nacos 2.2.3 Docker 容器和 MySQL `nacos_config`，再从快照恢复配置。
+
+=== Auth 权限缓存同步失败
+
+现象：
+
+[source,text]
+----
+Invalid bound statement (not found):
+com.quanxiaoha.xiaohashu.auth.domain.mapper.RoleDOMapper.selectEnabledList
+----
+
+原因：Mapper XML 已存在且已复制到 `target/classes`，但 Auth 配置缺少 XML 扫描路径。
+
+处理：在 Nacos 的 `xiaohashu-auth-dev.yaml` 中增加：
+
+[source,yaml]
+----
+mybatis:
+  mapper-locations: classpath:/mapper/**/*.xml
+----
+
+重启后应出现：
+
+[source,text]
+----
+服务启动，成功同步角色权限数据到 Redis 中...
+----
+
+=== Count 缺少内部调用令牌
+
+现象：
+
+[source,text]
+----
+Could not resolve placeholder 'count.internal-token'
+----
+
+Count 模块只引入 Nacos 服务发现，没有引入 Nacos Config，因此新建 `xiaohashu-count-dev.yaml` 不会生效。
+
+处理：在 Count 的 IDEA VM options 中设置：
+
+[source,text]
+----
+-Dcount.internal-token=<随机且不公开的令牌>
+----
+
+可在 PowerShell 生成随机值：
+
+[source,powershell]
+----
+[guid]::NewGuid().ToString("N")
+----
+
+本轮使用过的令牌曾出现在启动日志中，应重新生成后替换。不要将真实值写入本文或提交到 Git。
+
+=== User Relation 关系表版本不匹配
+
+现象：后台任务每秒报错：
+
+[source,text]
+----
+Table 'xiaohashu.t_relation_outbox' doesn't exist
+----
+
+检查发现仅存在旧版 `t_following`，字段为 `user_id`、`following_user_id`；当前代码要求 `from_user_id`、`to_user_id`、`type`、`version` 和 `update_time`，并依赖 `t_follower`、`t_relation_user_lock`、`t_relation_outbox`。
+
+旧关注数据不再需要，因此采用可恢复方式保留备份：
+
+[source,powershell]
+----
+docker exec mysql8.0 mysql -uroot -p -e "RENAME TABLE xiaohashu.t_following TO xiaohashu.t_following_backup_20261201;"
+----
+
+随后导入当前结构：
+
+[source,powershell]
+----
+Get-Content -Raw -LiteralPath "D:\360极速浏览器X下载\xiaohashu2\xiaohashu-user-relation\xiaohashu-user-relation-biz\src\main\resources\db\relation-v1.sql" |
+  docker exec -i mysql8.0 mysql -uroot -p xiaohashu
+----
+
+最终存在：
+
+* `t_relation_user_lock`
+* `t_following`
+* `t_follower`
+* `t_relation_outbox`
+* 备份表 `t_following_backup_20261201`
+
+=== Note 缺少事件 Outbox 表
+
+现象：Note 主程序启动后，定时任务每秒报错：
+
+[source,text]
+----
+Table 'xiaohashu.t_note_event_outbox' doesn't exist
+----
+
+处理：导入仓库自带脚本。脚本使用 `CREATE TABLE IF NOT EXISTS`，不会覆盖现有点赞和收藏表。
+
+[source,powershell]
+----
+Get-Content -Raw -LiteralPath "D:\360极速浏览器X下载\xiaohashu2\xiaohashu-note\xiaohashu-note-biz\src\main\resources\db\count-interaction.sql" |
+  docker exec -i mysql8.0 mysql -uroot -p xiaohashu
+----
+
+创建后验证了 `idx_retry(status, next_retry_time, id)` 和 `idx_lease(status, lease_until, id)` 两个索引。
+
+== 已验证的关键结果
+
+* Distributed ID 的 Segment 与 Snowflake 均初始化成功。
+* Segment 接口可以生成 `leaf-segment-user-id`。
+* Snowflake 接口可以生成 ID。
+* KV 成功连接 Cassandra，发现两个 Cassandra Repository。
+* User 启动时成功将角色权限数据同步到 Redis。
+* Auth 修复 MyBatis 配置后成功将角色权限数据同步到 Redis。
+* Count 的 RocketMQ Producer 和四个消费者正常启动。
+* User Relation 的 RocketMQ Producer、关注缓存消费者和粉丝投影消费者正常启动。
+* Note 的 RocketMQ Producer、广播缓存清理消费者和互动事实消费者正常启动。
+* Relation 与 Note 的 Outbox 定时扫描不再报数据库结构错误。
+* Gateway 在 8000 端口启动并成功注册到 Nacos。
+
+上述结果证明服务启动和基础依赖连接正常，不等同于完整生产验收。仍需通过前端完成登录、发布笔记、点赞、收藏和关注的端到端冒烟测试。
+
+== 可忽略与待优化日志
+
+以下警告在本地开发阶段没有阻止服务启动：
+
+* `Load Logback Configuration of Nacos fail`
+* Spring Cloud LoadBalancer 使用默认缓存的提示
+* Feign Bean 未被全部 BeanPostProcessor 处理的提示
+
+Relation 和 Note 的 Outbox 扫描当前每秒输出 MyBatis DEBUG SQL。它不会破坏业务逻辑，但会增加控制台噪声、少量 CPU 和磁盘写入。后续应在开发配置中将对应 Mapper/MyBatis 日志级别调到 `INFO`，不要关闭 Outbox 扫描或削弱消息可靠性。
+
+== 停止顺序
+
+建议按依赖反向停止：
+
+. 停止前端 Vite。
+. 停止 Gateway。
+. 停止 Note、User Relation、Count。
+. 停止 Auth、User、OSS。
+. 停止 KV、Distributed ID。
+. 最后停止 Nacos、Cassandra、RocketMQ、ZooKeeper、Redis、MySQL。
+
+停止 Docker 容器示例：
+
+[source,powershell]
+----
+docker stop nacos cassandra-tuned rocketmq-broker rocketmq-namesrv zookeeper redis mysql8.0
+----
+
+不要删除容器或数据卷。下一次开发只需按本文的启动顺序重新启动。
+
+== 当前部署结论
+
+当前硬件下，全本地低资源方案比 2 GB ECS 混合部署更合适：
+
+* JVM 堆已限制，9 个核心服务工作集约 1.90 GB。
+* Docker 核心容器实测约 3.04 GiB。
+* 核心服务与中间件已在 16 GB 本机上稳定运行，电脑卡顿明显减轻。
+* 保持 Search、Comment 和管理控制台按需关闭，可以继续控制资源。
+* 迁移 MySQL 只能释放约 412 MB；迁移 Nacos、RocketMQ 或 Cassandra 则会让 2 GB ECS 缺少可靠余量。
+
+后续只有在需要公网演示或 ECS 升级到至少 4 GB 时，再重新评估混合部署。
