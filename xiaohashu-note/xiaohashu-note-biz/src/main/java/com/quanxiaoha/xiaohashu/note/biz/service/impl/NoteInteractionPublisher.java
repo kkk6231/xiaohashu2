@@ -15,6 +15,8 @@ import com.quanxiaoha.xiaohashu.note.biz.enums.NoteVisibleEnum;
 import com.quanxiaoha.xiaohashu.note.biz.enums.ResponseCodeEnum;
 import jakarta.annotation.Resource;
 import org.apache.rocketmq.client.producer.SendStatus;
+import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.remoting.exception.RemotingConnectException;
 import org.apache.rocketmq.client.exception.MQBrokerException;
 import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.common.protocol.ResponseCode;
@@ -59,7 +61,9 @@ public class NoteInteractionPublisher {
                 || !Objects.equals(note.getStatus(), NoteStatusEnum.NORMAL.getCode())) {
             throw new BizException(ResponseCodeEnum.NOTE_NOT_FOUND);
         }
-        if (!Objects.equals(userId, note.getCreatorId()) && !Objects.equals(note.getVisible(), NoteVisibleEnum.PUBLIC.getCode())) {
+        // 私密笔记禁止新增互动，但用户仍可撤销自己的既有互动。
+        if (targetState && !Objects.equals(userId, note.getCreatorId())
+                && !Objects.equals(note.getVisible(), NoteVisibleEnum.PUBLIC.getCode())) {
             throw new BizException(ResponseCodeEnum.NOTE_PRIVATE);
         }
         boolean like = "LIKE".equals(action);
@@ -110,40 +114,50 @@ public class NoteInteractionPublisher {
                 .occurredAt(java.time.LocalDateTime.now().toString())
                 .build();
         event.validate();
+        SendResult sendResult;
         try {
-            var result = rocketMQTemplate.syncSendOrderly(NoteInteractionEvent.TOPIC,
+            sendResult = rocketMQTemplate.syncSendOrderly(NoteInteractionEvent.TOPIC,
                     MessageBuilder.withPayload(JsonUtils.toJsonString(event)).build(), String.valueOf(userId));
-            if (result == null || result.getSendStatus() != SendStatus.SEND_OK) {
-                // Broker 可能已经收到消息，不回滚缓存，按操作成功返回。
-                log.warn("互动消息发送结果不确定，按成功处理，eventId: {}", eventId);
-                return Response.success();
-            }
         } catch (RuntimeException exception) {
             if (isDefinitelyRejected(exception)) {
+                // 确认没有发送成功，只清理本次事件的临时缓存，允许用户重新操作。
                 invalidateRejectedCache(listKey, cacheVersionKey, pendingKey, eventId, previousPending);
-                throw exception;
+                log.warn("互动消息发送失败，eventId: {}", eventId, exception);
+                throw new BizException(ResponseCodeEnum.NOTE_INTERACTION_SEND_FAIL);
             }
-            // 超时或 ACK 丢失时无法确认 Broker 是否收到，保留缓存并按成功处理。
-            log.warn("互动消息发送结果不确定，按成功处理，eventId: {}", eventId, exception);
-            return Response.success();
+            // 响应超时可能发生在 Broker 接收之后，保留临时状态，提示用户刷新确认。
+            log.warn("互动消息发送结果暂未确认，eventId: {}", eventId, exception);
+            throw new BizException(ResponseCodeEnum.NOTE_INTERACTION_RESULT_UNKNOWN);
+        }
+        if (sendResult == null || sendResult.getSendStatus() != SendStatus.SEND_OK) {
+            // 非 SEND_OK 不能保证消息未被接收，因此也不能直接清理缓存或返回成功。
+            log.warn("互动消息发送结果暂未确认，eventId: {}", eventId);
+            throw new BizException(ResponseCodeEnum.NOTE_INTERACTION_RESULT_UNKNOWN);
         }
         return Response.success();
     }
 
-    /** 只将 Broker 明确拒绝且未接受的响应认定为发送失败；超时和其他状态均为未知。 */
+    /** 连接未建立、没有路由或 Broker 明确拒绝时认定未发送；其他异常保留为结果未知。 */
     private boolean isDefinitelyRejected(Throwable exception) {
         Throwable cause = exception;
         while (cause != null) {
-            // 顺序发送在找不到 Topic 路由时尚未向 Broker 发送；其他客户端异常按结果未知处理。
-            if (cause instanceof MQClientException clientException
-                    && clientException.getErrorMessage() != null
-                    && clientException.getErrorMessage().startsWith("No route info for this topic")) {
+            // 连接都没有建立，请求尚未发送到 Broker。
+            if (cause instanceof RemotingConnectException) {
                 return true;
             }
-            if (cause instanceof MQBrokerException brokerException) {
-                int code = brokerException.getResponseCode();
-                return code == ResponseCode.NO_PERMISSION || code == ResponseCode.TOPIC_NOT_EXIST
-                        || code == ResponseCode.MESSAGE_ILLEGAL;
+            // 顺序发送在找不到 Topic 路由时尚未向 Broker 发送；其他客户端异常按结果未知处理。
+            if (cause instanceof MQClientException) {
+                MQClientException clientException = (MQClientException) cause;
+                String errorMessage = clientException.getErrorMessage();
+                if (errorMessage != null && errorMessage.startsWith("No route info for this topic")) {
+                    return true;
+                }
+            }
+            if (cause instanceof MQBrokerException) {
+                MQBrokerException brokerException = (MQBrokerException) cause;
+                int responseCode = brokerException.getResponseCode();
+                return responseCode == ResponseCode.NO_PERMISSION || responseCode == ResponseCode.TOPIC_NOT_EXIST
+                        || responseCode == ResponseCode.MESSAGE_ILLEGAL;
             }
             cause = cause.getCause();
         }
@@ -169,6 +183,13 @@ public class NoteInteractionPublisher {
         script.setLocation(new ClassPathResource("lua/" + file));
         script.setResultType(Long.class);
         return redisTemplate.execute(script, List.of(listKey, versionKey, pendingKey), (Object[]) arguments);
+    }
+
+    /** 查询当前用户状态，沿用入口的短期状态与事实表回退规则。 */
+    public boolean isActive(long userId, long noteId, boolean like) {
+        String listKey = like ? RedisKeyConstants.buildUserNoteLikeZSetKey(userId)
+                : RedisKeyConstants.buildUserNoteCollectZSetKey(userId);
+        return isActive(userId, noteId, like, redisTemplate.opsForValue().get(listKey + ":pending:" + noteId));
     }
 
     /** 短期状态优先；过期后以事实表为准，最近列表只用于展示。 */

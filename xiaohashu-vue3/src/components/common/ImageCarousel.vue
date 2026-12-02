@@ -6,7 +6,7 @@
     @wheel="handleWheel"
   >
     <!-- 图片容器 -->
-    <div class="h-full overflow-hidden">
+    <div class="carousel-viewport h-full overflow-hidden">
       <div 
         class="h-full flex transition-transform duration-500 ease-in-out"
         :style="{ transform: `translateX(-${currentIndex * 100}%)` }"
@@ -241,4 +241,4 @@ const handleWheel = (e) => {
 .fade-leave-to {
   opacity: 0;
 }
-</style> 
+</style>

@@ -105,7 +105,7 @@ defineExpose({
   height: 25px;
   border: 3px solid rgba(255, 36, 66, 0.2);
   border-radius: 50%;
-  border-top-color: #ff2442;
+  border-top-color: #d27c49;
   animation: spin 1s ease-in-out infinite;
 }
 
@@ -134,4 +134,4 @@ defineExpose({
     color: var(--color-tertiary-label);
     margin-top: 10px;
 }
-</style> 
+</style>

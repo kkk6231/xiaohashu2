@@ -63,6 +63,7 @@ class NoteDetailTest {
         ReflectionTestUtils.setField(service, "noteDOMapper", notes);
         ReflectionTestUtils.setField(service, "redisTemplate", redis);
         ReflectionTestUtils.setField(service, "noteLikeDOMapper", mock(NoteLikeDOMapper.class));
+        ReflectionTestUtils.setField(service, "noteInteractionPublisher", mock(com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteInteractionPublisher.class));
         ReflectionTestUtils.setField(service, "noteCollectionDOMapper", mock(NoteCollectionDOMapper.class));
         LoginUserContextHolder.setUserId(30L);
         note = NoteDO.builder().id(981234L).creatorId(20L).status(1).visible(0)
@@ -180,7 +181,37 @@ class NoteDetailTest {
         }
     }
 
-    /** 共享缓存可直接复用正文和作者，匿名访问不发起关系查询。 */
+    @Test
+    void anonymousCannotReadPrivateNoteFromDatabase() {
+        LoginUserContextHolder.remove();
+        note.setVisible(1);
+        assertThrows(BizException.class, () -> service.findNoteDetail(request));
+        verifyNoInteractions(contents);
+    }
+
+    @Test
+    void anonymousCannotReadPrivateNoteFromRedisEvenWithStalePublicVisibility() {
+        LoginUserContextHolder.remove();
+        note.setVisible(1);
+        var cached = FindNoteDetailRspVO.builder().id(note.getId()).creatorId(20L)
+                .content("private content").visible(0).build();
+        when(cache.get(anyString())).thenReturn(JsonUtils.toJsonString(cached));
+        assertThrows(BizException.class, () -> service.findNoteDetail(request));
+        verifyNoInteractions(contents);
+    }
+
+    @Test
+    void anonymousCannotReadPrivateNoteFromLocalCacheEvenWithStalePublicVisibility() {
+        LoginUserContextHolder.remove();
+        note.setVisible(1);
+        var cached = FindNoteDetailRspVO.builder().id(note.getId()).creatorId(20L)
+                .content("private content").visible(0).build();
+        localCache.put(note.getId(), JsonUtils.toJsonString(cached));
+        assertThrows(BizException.class, () -> service.findNoteDetail(request));
+        verifyNoInteractions(contents);
+    }
+
+    /** 缓存复用正文，但读取最新作者资料；匿名访问不发起关系查询。 */
     @Test
     void cachedAnonymousDetailSkipsCoreRpcAndRelation() {
         LoginUserContextHolder.remove();
@@ -189,8 +220,10 @@ class NoteDetailTest {
         when(cache.get(anyString())).thenReturn(JsonUtils.toJsonString(cached));
         FindNoteDetailRspVO detail = service.findNoteDetail(request).getData();
         assertEquals("缓存正文", detail.getContent());
+        assertEquals("作者", detail.getCreatorName());
         assertFalse(detail.getFollowing());
-        verifyNoInteractions(users, contents, relations);
+        verify(users).findById(20L);
+        verifyNoInteractions(contents, relations);
     }
     @Test
     void invalidationWhileDetailIsLoadingPreventsLocalRefill() throws Exception {

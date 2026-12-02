@@ -8,19 +8,20 @@
 </template>
 
 <script setup>
-import { ref, provide, onMounted } from 'vue'
+import { ref, provide, watch } from 'vue'
 import LoginModal from '@/components/auth/LoginModal.vue'
 import { useChannelStore } from '@/stores/channel'
+import { useUserStore } from '@/stores/user'
 
 const showLoginModal = ref(false)
 provide('showLoginModal', showLoginModal)
 
 const channelStore = useChannelStore()
+const userStore = useUserStore()
 
-onMounted(() => {
-  // 加载频道数据
+watch(() => userStore.token, () => {
   channelStore.loadChannels()
-})
+}, { immediate: true })
 </script>
 
 <style scoped>

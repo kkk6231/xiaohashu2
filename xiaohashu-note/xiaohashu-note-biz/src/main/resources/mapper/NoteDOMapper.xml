@@ -201,6 +201,7 @@
   <update id="updateByPrimaryKey" parameterType="com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteDO">
     update t_note
     set title = #{title,jdbcType=VARCHAR},
+      content_uuid = #{contentUuid,jdbcType=VARCHAR},
       is_content_empty = #{isContentEmpty,jdbcType=BIT},
       topic_id = #{topicId,jdbcType=BIGINT},
       topic_name = #{topicName,jdbcType=VARCHAR},

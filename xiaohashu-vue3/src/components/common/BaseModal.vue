@@ -55,7 +55,7 @@
               取消
             </button>
             <button 
-              class="cursor-pointer px-6 h-10 font-bold rounded-full bg-[#ff2442] text-white hover:opacity-90"
+              class="cursor-pointer px-6 h-10 font-bold rounded-full bg-[#d27c49] text-white hover:opacity-90"
               @click="$emit('confirm')"
             >
               确定
@@ -140,4 +140,4 @@ onUnmounted(() => {
   background-color: rgba(0, 0, 0, 0.1);
   border-radius: 3px;
 }
-</style> 
+</style>

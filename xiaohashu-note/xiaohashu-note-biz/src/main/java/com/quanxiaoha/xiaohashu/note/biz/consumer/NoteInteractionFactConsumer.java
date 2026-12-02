@@ -30,6 +30,9 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
     private NoteLikeDOMapper likeMapper;
     @Resource
     private NoteCollectionDOMapper collectionMapper;
+    @Resource private com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionMapper noteMapper;
+    @Resource private com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionFactSeenMapper seenMapper;
+    @Resource private com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteCountEventService countEvents;
 
     /** 新消费组从最早可用位置读取；已有消费位点不受影响。 */
     @Override
@@ -39,6 +42,7 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
 
     /** 永久非法消息记录日志并跳过；数据库异常交给 MQ 重试。 */
     @Override
+    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
     public void onMessage(String body) {
         NoteInteractionEvent event;
         try {
@@ -49,6 +53,18 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
             event.validate();
         } catch (JsonProcessingException | IllegalArgumentException exception) {
             log.error("互动消息格式或参数无效，跳过此消息：{}", exception.getMessage());
+            return;
+        }
+        if (seenMapper.claim(event.getEventId(), event.getNoteId()) == 0) return;
+        var note = noteMapper.findNoteForUpdate(event.getNoteId());
+        if (note == null || !java.util.Objects.equals(note.getCreatorId(), event.getAuthorId())) {
+            throw new IllegalStateException("互动事件的笔记或作者不匹配");
+        }
+        if (java.util.Objects.equals(note.getStatus(), 2)) {
+            // 原互动计数与补偿都是可交换增量；同事务 Outbox 保证重试不丢、不重复。
+            long compensation = event.getTargetState() ? -1L : 1L;
+            boolean like = "LIKE".equals(event.getActionType());
+            countEvents.append(note, "NOTE_DELETED_INTERACTION", like ? compensation : 0L, like ? 0L : compensation);
             return;
         }
         if ("LIKE".equals(event.getActionType())) {

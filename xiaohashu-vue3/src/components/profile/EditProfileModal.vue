@@ -46,7 +46,7 @@
             <input
               v-model="form.nickname"
               type="text"
-              class="w-full h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#ff2442]"
+              class="w-full h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#d27c49]"
               placeholder="请输入昵称"
               maxlength="24"
               @input="updateNicknameCount"
@@ -60,15 +60,15 @@
           </p>
         </div>
 
-        <!-- 小哈书号 -->
+        <!-- 社区号 -->
         <div>
-          <label class="block text-sm font-medium text-gray-700 mb-2">小哈书号</label>
+          <label class="block text-sm font-medium text-gray-700 mb-2">社区号</label>
           <div class="relative">
             <input
               v-model="form.xiaohashuId"
               type="text"
-              class="w-full h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#ff2442]"
-              placeholder="请输入小哈书号"
+              class="w-full h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#d27c49]"
+              placeholder="请输入社区号"
               maxlength="15"
               @input="updateXiaohashuIdCount"
             />
@@ -87,8 +87,9 @@
           <div class="flex gap-3 text-sm">
             <select 
               v-model="form.birthYear"
-              class="h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#ff2442] bg-white"
+              class="h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#d27c49] bg-white"
             >
+              <option value="">年</option>
               <option 
                 v-for="year in birthYears" 
                 :key="year" 
@@ -97,8 +98,9 @@
             </select>
             <select 
               v-model="form.birthMonth"
-              class="h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#ff2442] bg-white"
+              class="h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#d27c49] bg-white"
             >
+              <option value="">月</option>
               <option 
                 v-for="month in months" 
                 :key="month.value" 
@@ -107,8 +109,9 @@
             </select>
             <select 
               v-model="form.birthDay"
-              class="h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#ff2442] bg-white"
+              class="h-10 px-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#d27c49] bg-white"
             >
+              <option value="">日</option>
               <option 
                 v-for="day in getDaysInMonth(form.birthYear, form.birthMonth)" 
                 :key="day" 
@@ -125,7 +128,7 @@
             <textarea
               v-model="form.introduction"
               rows="3"
-              class="w-full p-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#ff2442] resize-vertical min-h-[80px] max-h-[200px] pr-16"
+              class="w-full p-3 border border-gray-200 rounded-lg focus:outline-none focus:border-[#d27c49] resize-vertical min-h-[80px] max-h-[200px] pr-16"
               placeholder="介绍一下自己吧"
               maxlength="100"
               @input="updateIntroductionCount"
@@ -145,7 +148,7 @@
                 v-model="form.sex"
                 type="radio"
                 :value="0"
-                class="w-4 h-4 text-[#ff2442]"
+                class="w-4 h-4 text-[#d27c49]"
               />
               <span class="ml-2">女</span>
             </label>
@@ -154,7 +157,7 @@
                 v-model="form.sex"
                 type="radio"
                 :value="1"
-                class="w-4 h-4 text-[#ff2442]"
+                class="w-4 h-4 text-[#d27c49]"
               />
               <span class="ml-2">男</span>
             </label>
@@ -173,6 +176,7 @@ import { message } from '@/utils/message'
 import { updateUserProfile, getUserProfile } from '@/api/user'
 
 const props = defineProps({
+  profile: { type: Object, default: null },
   visible: {
     type: Boolean,
     default: false
@@ -182,6 +186,8 @@ const props = defineProps({
 const emit = defineEmits(['update:visible', 'update-success'])
 
 const userStore = useUserStore()
+const initialForm = ref({})
+const saving = ref(false)
 
 // 表单数据
 const form = ref({
@@ -198,7 +204,7 @@ const form = ref({
 
 // 昵称字数计数
 const nicknameCount = ref(0)
-// 小红书号字数计数
+// 社区号字数计数
 const xiaohashuIdCount = ref(0)
 // 简介字数计数
 const introductionCount = ref(0)
@@ -208,7 +214,7 @@ const updateNicknameCount = () => {
   nicknameCount.value = form.value.nickname.length
 }
 
-// 更新小红书号字数计数
+// 更新社区号字数计数
 const updateXiaohashuIdCount = () => {
   xiaohashuIdCount.value = form.value.xiaohashuId.length
 }
@@ -234,9 +240,9 @@ onMounted(() => {
 
 // 初始化表单数据
 const initFormData = () => {
-  if (userStore.profile) {
-    // 从 userStore 获取数据并填充表单
-    const profile = userStore.profile
+  const profile = props.profile ?? userStore.profile
+  if (profile) {
+    // 与当前主页展示的数据一致，避免刷新后编辑到旧的持久化登录资料。
     
     // 处理生日格式 (从 "YYYY-MM-DD" 格式拆分为年、月、日)
     let birthYear = ''
@@ -252,15 +258,6 @@ const initFormData = () => {
       }
     }
     
-    // 如果没有有效的生日数据，设置默认值
-    if (!birthYear) {
-      const defaultDate = new Date()
-      defaultDate.setFullYear(defaultDate.getFullYear() - 25)
-      birthYear = defaultDate.getFullYear().toString()
-      birthMonth = (defaultDate.getMonth() + 1).toString().padStart(2, '0')
-      birthDay = defaultDate.getDate().toString().padStart(2, '0')
-    }
-    
     form.value = {
       avatar: profile.avatar || '',
       avatarFile: null,
@@ -270,12 +267,13 @@ const initFormData = () => {
       birthMonth,
       birthDay,
       introduction: profile.introduction || '',
-      sex: profile.sex !== null ? profile.sex : 0
+      sex: profile.sex ?? null
     }
+    initialForm.value = { ...form.value }
     
     // 初始化昵称字数计数
     nicknameCount.value = form.value.nickname.length
-    // 初始化小红书号字数计数
+    // 初始化社区号字数计数
     xiaohashuIdCount.value = form.value.xiaohashuId.length
     // 初始化简介字数计数
     introductionCount.value = form.value.introduction.length
@@ -316,7 +314,8 @@ const months = [
 ]
 
 // 表单验证和提交
-const handleConfirm = () => {
+const handleConfirm = async () => {
+  if (saving.value) return
   // 验证表单
   if (!form.value.nickname.trim()) {
     message.show('请输入昵称')
@@ -337,55 +336,64 @@ const handleConfirm = () => {
     return
   }
 
-  // 小红书号验证
-  if (!form.value.xiaohashuId.trim()) {
-    message.show('请输入小红书号')
+  // 社区号验证
+  const idChanged = form.value.xiaohashuId.trim() !== initialForm.value.xiaohashuId
+  if (idChanged && !form.value.xiaohashuId.trim()) {
+    message.show('请输入社区号')
     return
   }
   
-  // 小红书号长度验证
+  // 社区号长度验证
   const xiaohashuId = form.value.xiaohashuId.trim()
-  if (xiaohashuId.length < 6 || xiaohashuId.length > 15) {
-    message.show('小红书号长度应为 6-15 个字符')
+  if (idChanged && (xiaohashuId.length < 6 || xiaohashuId.length > 15)) {
+    message.show('社区号长度应为 6-15 个字符')
     return
   }
 
-  // 小红书号格式验证：必须包含英文字母，且只能包含英文、数字和下划线
+  // 社区号格式验证：必须包含英文字母，且只能包含英文、数字和下划线
   const hasLetter = /[a-zA-Z]/.test(xiaohashuId)
   const validFormat = /^[a-zA-Z0-9_]+$/.test(xiaohashuId)
 
-  if (!hasLetter) {
-    message.show('小红书号必须包含英文字母')
+  if (idChanged && !hasLetter) {
+    message.show('社区号必须包含英文字母')
     return
   }
 
-  if (!validFormat) {
-    message.show('小红书号只能包含英文字母、数字和下划线')
+  if (idChanged && !validFormat) {
+    message.show('社区号只能包含英文字母、数字和下划线')
     return
   }
 
   // 生日验证
-  if (!form.value.birthYear || !form.value.birthMonth || !form.value.birthDay) {
+  const hasBirthday = form.value.birthYear || form.value.birthMonth || form.value.birthDay
+  if (hasBirthday && (!form.value.birthYear || !form.value.birthMonth || !form.value.birthDay)) {
     message.show('请选择完整的生日信息')
     return
   }
 
   // 组合生日为 YYYY-MM-DD 格式
-  const birthday = `${form.value.birthYear}-${form.value.birthMonth}-${form.value.birthDay}`
+  const birthday = hasBirthday ? `${form.value.birthYear}-${form.value.birthMonth}-${form.value.birthDay}` : ''
+  const today = new Date()
+  const selectedBirthday = new Date(Number(form.value.birthYear), Number(form.value.birthMonth) - 1, Number(form.value.birthDay))
+  if (birthday && (Number(form.value.birthDay) > getDaysInMonth(form.value.birthYear, form.value.birthMonth) || selectedBirthday > today)) {
+    message.show('请选择有效且不晚于今天的生日')
+    return
+  }
   
   try {
     // 准备提交的数据
-    const profileData = {
-      avatar: form.value.avatarFile, // 如果有新上传的头像文件
-      nickname: form.value.nickname,
-      xiaohashuId: form.value.xiaohashuId,
-      birthday,
-      introduction: form.value.introduction,
-      sex: form.value.sex
+    const profileData = {}
+    if (form.value.avatarFile) profileData.avatar = form.value.avatarFile
+    for (const key of ['nickname', 'introduction', 'sex']) {
+      if (form.value[key] !== initialForm.value[key]) profileData[key] = key === 'nickname' ? nickname : form.value[key]
     }
+    if (idChanged) profileData.xiaohashuId = xiaohashuId
+    if (birthday && ['birthYear', 'birthMonth', 'birthDay'].some(key => form.value[key] !== initialForm.value[key])) profileData.birthday = birthday
+    if (!Object.keys(profileData).length) { emit('update:visible', false); return }
+    saving.value = true
     
     // 调用 API 更新用户资料
-    updateUserProfile(profileData).then(res => {
+    const res = await updateUserProfile(profileData)
       if (!res.success) {
         message.show(res.message || '更新失败，请重试')
         return
@@ -394,23 +402,19 @@ const handleConfirm = () => {
       message.show('更新成功')
       
       // 获取用户基本信息
-      getUserProfile().then(res => {
-        if (res.success) {
-          userStore.setProfile(res.data)
-        }
-      })
+      const refreshed = await getUserProfile()
+      if (refreshed.success) userStore.setProfile(refreshed.data)
       
       // 触发更新成功事件，通知父组件
-      emit('update-success', profileData)
+      emit('update-success', refreshed.success ? refreshed.data : {})
       
       // 关闭模态框
       emit('update:visible', false)
-    })
     
   } catch (error) {
     console.error('更新资料出错:', error)
     message.show('更新失败，请重试')
-  }
+  } finally { saving.value = false }
 }
 
 // 处理头像上传
@@ -456,7 +460,7 @@ select {
 
 select:focus {
   outline: none;
-  border-color: #ff2442;
+  border-color: #d27c49;
 }
 
 /* 禁用状态下的输入框样式 */
@@ -464,4 +468,4 @@ input:disabled {
   background-color: #f5f5f5;
   cursor: not-allowed;
 }
-</style> 
+</style>

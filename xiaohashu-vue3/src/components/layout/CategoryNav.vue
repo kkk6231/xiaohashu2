@@ -2,7 +2,7 @@
   <div class="category-nav flex items-center">
     <div class="flex items-center overflow-x-auto py-2 px-4 whitespace-nowrap">
       <!-- 全部频道 -->
-      <div 
+      <button type="button"
         class="channel"
         :class="{ 
           'active-channel': activeChannelId === 0,
@@ -11,10 +11,10 @@
         @click="handleChannelClick(0)"
       >
         全部
-      </div>
+      </button>
       
       <!-- 动态获取的频道列表 -->
-      <div 
+      <button type="button"
         v-for="channel in channels" 
         :key="channel.id"
         class="channel"
@@ -25,7 +25,7 @@
         @click="handleChannelClick(channel.id)"
       >
         {{ channel.name }}
-      </div>
+      </button>
     </div>
   </div>
 </template>
@@ -106,4 +106,4 @@ onMounted(async () => {
     color: var(--color-primary-label);
     font-weight: 600;
 }
-</style> 
+</style>

@@ -1,0 +1,204 @@
+= 桔子社区前后端联调与前端重构回归基线
+:toc:
+:toclevels: 2
+
+记录日期：2026-12-02。本文整理本次连续联调的修复与验证，作为后续前端重构的行为基线。
+结论限于本地开发环境、已有测试账号和下文列明的测试范围，不代表生产容量、所有异常或全部功能均已验证。
+
+== 范围与运行约定
+
+* 核心范围：登录、用户资料、图片上传、公开笔记浏览、发布/编辑/删除、点赞/收藏、关注/粉丝、计数展示和权限控制。
+* 搜索、评论不在本轮交付范围。详情中评论暂不可用的提示不属于已修复的核心功能。
+* 后端由使用者从 IDEA 启动和重启。需要重启时先告知使用者，禁止改为后台启动。
+* 前端开发地址：`http://127.0.0.1:5173`；请求经 `/api` 代理到本地 Gateway（8000）。
+* 仓库前端目录：`xiaohashu-vue3/`。
+* 本轮实际运行目录是 `D:\360极速浏览器X下载\小哈书前后端代码2\前端\xiaohashu-vue3`，与仓库目录不同。本轮修改已同步；重构前先确认运行目录，避免改了仓库却测试旧页面。
+* 测试账号以 A（用户 ID 101，昵称小红薯10101）、B（用户 ID 100，昵称 kkk）标识。不要在文档、截图和测试报告中保存手机号、验证码、Token 或 OSS 密钥。
+* 原有公开笔记保留；新建测试笔记、测试互动已清理，测试简介已恢复原值。删除笔记不等于清除 OSS 上传对象，未执行 OSS 对象回收检查。
+
+相关启动说明：link:本地低资源启动记录-2026-12-01.adoc[本地低资源启动记录]。
+
+== 修复记录与代码位置
+
+本节按最终行为归纳；工作区还存在其他修改，不应把全部 Git 差异都归属于本文，更不要依据本文整体回滚工作区。
+以下代码路径均相对仓库根目录。
+
+[cols="1,3,4",options="header"]
+|===
+|领域 |修复后的行为 |主要代码位置
+|用户资料
+|补齐前端需要的用户资料读写；刷新后重新获取资料，简介允许清空。资料更新后刷新展示。
+|`xiaohashu-user/xiaohashu-user-biz/src/main/java/com/quanxiaoha/xiaohashu/user/biz/controller/UserProfileController.java`；同模块 `service/impl/UserServiceImpl.java`；`xiaohashu-vue3/src/api/user.js`、`components/profile/EditProfileModal.vue`、`views/Profile.vue`
+|笔记列表与详情
+|补齐频道、发现页和主页笔记摘要接口；统一卡片字段，兼容图片字符串与数组，补齐作者昵称与头像。详情加载失败显示明确提示。
+|Note 模块 `controller/NoteBrowseController.java`、`domain/mapper/NoteBrowseMapper.java`；前端 `src/api/note.js`、`components/note/NoteCard.vue`、`components/note/NoteDetailModal.vue`
+|OSS 与头像
+|普通用户上传经过权限校验；Bucket 保持私有，通过短期签名地址读取图片。资料、卡片、详情和关系列表补齐头像签名。签名在可见性校验后生成，不把临时签名写入共享详情缓存。
+|Gateway `auth/SaTokenConfigure.java`；`xiaohashu-oss/xiaohashu-oss-biz/.../controller/FileReadController.java`、OSS API `FileReadFeignApi.java`；Note `controller/NoteImageSigningAdvice.java`；User `UserProfileController.java`；UserRelation `controller/RelationController.java`
+|编辑与删除
+|作者详情中提供编辑、删除入口；编辑保留原图片/视频，标题正文更新后列表重载；删除有确认步骤，成功后关闭详情并更新列表。后端校验作者身份。
+|前端 `components/note/NoteDetailModal.vue`、`components/note/PublishModal.vue`；Note `service/impl/NoteServiceImpl.java`、`resources/mapper/NoteDOMapper.xml`
+|互动与计数
+|卡片和详情展示当前账号的点赞状态；收藏、赞过列表补齐封面签名、作者信息和图片格式。异步互动写入和计数同步保留原机制，不能用前端临时数值替代持久化校验。
+|Note `service/impl/NoteCardStateService.java`、`NoteInteractionPublisher.java`、`NoteServiceImpl.java`；`controller/NoteImageSigningAdvice.java`；前端 `src/api/note.js`、`views/Discover.vue`、`views/Profile.vue`
+|关注与关系列表
+|关注、取消关注后更新状态；关注/粉丝标签与 URL 同步，刷新保留标签。区分列表所有者、被展示用户和当前查看者。
+|UserRelation `controller/RelationController.java`；前端 `src/api/relation.js`、`views/RelationList.vue`、`components/user/UserCard.vue`
+|游客浏览
+|公开笔记只读端点允许匿名；互动、上传、写入、我的点赞/收藏列表仍要求登录。游客点赞、收藏、关注弹出登录框。
+|Gateway `auth/SaTokenConfigure.java`；Note `NoteBrowseMapper.java`、`NoteServiceImpl.java`；前端 `App.vue`、`Discover.vue`、`NoteDetailModal.vue`
+|账号切换
+|登录后保留原笔记详情并重新读取当前账号状态；主页随账号变化重载；旧账号未完成的点赞、收藏、关注响应不能覆盖新账号详情。发现页按笔记 ID 同步详情与新列表对象的点赞状态。
+|前端 `views/Discover.vue`、`views/Profile.vue`、`components/note/NoteDetailModal.vue`
+|登录表单
+|切换手机号时清除旧验证码、旧倒计时和定时器；服务端验证码频率限制不变。登录后自动重载列表与频道。
+|前端 `components/auth/LoginModal.vue`、`App.vue`、`views/Discover.vue`；Auth `service/impl/VerificationCodeServiceImpl.java` 中开发环境不调用真实短信接口
+|加载和导航
+|本人资料未加载完成时不显示关注按钮；空列表只在请求成功结束后出现；忽略乱序和卸载后响应；新页面回顶部，前进/后退优先恢复历史滚动位置。
+|前端 `views/Profile.vue`、`views/Discover.vue`、`views/RelationList.vue`、`router/index.js`
+|刷新首屏
+|HTML 直接显示“小哈书 / 正在加载页面…”；首次路由准备好后由 Vue 替换，不增加人为等待。
+|前端 `index.html`、`src/main.js`（`router.isReady()`）
+|===
+
+Note 模块路径前缀为 `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/`。
+Gateway Java 路径前缀为 `xiaohashu-gateway/src/main/java/com/quanxiaoha/xiaohashu/gateway/`。
+
+=== 后端一致性相关修改说明
+
+前期联调还涉及已删除笔记的晚到互动、重复消息与计数处理，相关文件包括
+`NoteInteractionFactConsumer.java`、`NoteInteractionFactSeenMapper.java`、`NoteInteractionMapper.java`、
+Count 模块 `CountEventBatchConsumer.java`、`CountServiceImpl.java`，以及 Note 的 `resources/db/interaction-fact-dedup.sql`。
+这些属于现有后端修复，不是动画或前端重构的组成部分。后续精简应单独评审，不能在重构前端时删除消息幂等、失效或补偿逻辑。
+本轮最后一次回归没有重新模拟所有并发、重复消息和中间件故障场景。
+
+== 游客与私密权限基线
+
+Gateway 精确放行以下笔记只读路径，不能改成 `/note/**` 通配放行：
+
+* `/note/channel/list`
+* `/note/discover/note/list`
+* `/note/profile/note/list`
+* `/note/note/detail`
+
+已有登录与评论只读白名单不在本轮新增范围内。公开主页“笔记列表”放行不表示整个用户资料服务、收藏列表或关系列表均可匿名访问。
+
+* 发现页 SQL 限定公开笔记；主页笔记列表只让作者看到自己的私密笔记。
+* 详情必须在数据库读取、本地缓存命中、Redis 命中三条路径都检查可见性。
+* 缓存原为公开但数据库已改为私密时，仍以数据库最新可见性拒绝非作者。
+* 网关删除客户端伪造的 `userId` 请求头，只透传认证确定的身份。对应 `filter/AddUserId2HeaderFilter.java`。
+* 匿名点赞/取消、收藏/取消、关注/取消、上传、发布、编辑、删除、可见性修改、我的点赞/收藏列表均须被网关拦截。
+
+== 保留的动画与视觉基线
+
+使用者明确选择保留本版。后续重构不得以“优化”为由自动更换动画、删掉卡片入场或叠加新过渡。
+
+[cols="2,3,3",options="header"]
+|位置 |保留效果 |代码
+|骨架屏
+|保留布局空间；160ms 后开始渐显，渐显时长 180ms；无循环明暗。尊重 `prefers-reduced-motion`。
+|`src/components/common/PageSkeleton.vue`
+|页面内容
+|160ms `ease-out` 淡入，透明度由 0.4 到 1；减少动态效果设置下禁用。
+|`src/layouts/BasicLayout.vue`
+|发现页/主页卡片
+|保留原 `fadeIn 0.3s ease-in-out forwards`，透明度 0 到 1、上移 10px 到 0。曾去掉，后按使用者要求恢复。
+|`src/views/Discover.vue`、`src/views/Profile.vue`
+|详情弹窗
+|进入 0.3s、`back.out(1.7)`；退出 0.2s、`power1.in`。关闭动画结束后才清理内容。居中用 flex，避免缩放 transform 与居中位移冲突。
+|`src/components/note/NoteDetailModal.vue`
+|===
+
+点赞、收藏采用原生按钮包住图标和计数，点击空白位置也有效，支持原生键盘操作；此项是交互修复，不改变动画。
+
+== 测试结果与证据等级
+
+=== 浏览器实测
+
+[cols="2,4,1",options="header"]
+|场景 |实际验证 |结果
+|完整登录及切换
+|已有账号验证码登录、资料返回、刷新保留登录；A → 退出 → B → 退出 → A。
+|通过
+|互动隔离
+|A 点赞/收藏/关注后，B 打开同一篇笔记没有继承 A 的个人互动状态；切回 A 仍保留原状态。公开总计数与个人是否互动是两个不同字段。
+|通过
+|关注/粉丝
+|A 关注 B：A 关注列表显示 B，B 粉丝列表显示 A；B 独立关注 A，刷新状态保留，取消后按钮恢复。最后两方向测试关注均取消。
+|通过
+|资料
+|简介写入、刷新保留、清空、刷新恢复空简介；已恢复原值。
+|通过
+|笔记生命周期
+|新建“核心回归20261202”，真实图片上传并发布；详情图片加载成功；编辑标题正文，刷新重新打开内容正确；确认删除后主页移除，发现页仅剩原有笔记。
+|通过
+|主页列表
+|笔记、收藏、赞过标签切换；取消测试互动后列表恢复。此前轮次验证过互动笔记的封面、昵称与详情打开。
+|通过
+|游客
+|退出后公开列表、图片、标题、正文可读；点赞、收藏、关注弹出登录框。
+|通过
+|登录继续阅读
+|三个互动入口触发登录后保留原笔记详情，重新获取账号状态，继续操作；刷新重新打开状态正确。
+|通过（此前连续联调轮次）
+|导航与刷新
+|发现页/主页重复切换、关系列表切换、刷新、浏览器前进后退及滚动位置检查；刷新首屏占位可见。
+|通过（此前连续联调轮次）
+|===
+
+“此前连续联调轮次”表示在本次连续会话中已实测，不表示最后一遍逐项重新执行。
+测试通过针对记录中的数据和流程，不能推导出所有尺寸、网络条件和输入组合均无问题。
+
+=== 接口与独立缓存权限测试
+
+* 最后一次 `tmp/guest-browse-regression.ps1`：64 项检查，0 项失败。
+  包括游客公开读取、13 个匿名受保护端点、A/B/游客交替读取的点赞收藏隔离、缓存预热后改私密、作者可读、其他账号/游客/伪造身份不可读、公开列表排除私密笔记。
+* `GuestPrivacyTestRunner` 执行 4 项独立测试通过：数据库私密拒绝、仅 Redis 中旧公开缓存仍拒绝、本地旧公开缓存仍拒绝、匿名公开缓存读取不发起关系查询。
+  这些测试使用替身控制缓存路径，不能把它们描述成每次浏览器点击都确认命中了某一种缓存。
+* 网关此前运行 `GuestBrowsePathsTest`、`StpInterfaceImplTest`、`GlobalExceptionHandlerTest`，共 6 项通过；白名单测试检查精确匹配范围，不等同完整网关集成测试。
+* 最终前端 `npm run build` 成功；本轮登录表单变更的差异检查通过。
+
+测试源文件：
+
+* `xiaohashu-gateway/src/test/java/com/quanxiaoha/xiaohashu/gateway/auth/GuestBrowsePathsTest.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/test/java/com/quanxiaoha/xiaohashu/note/biz/NoteDetailTest.java`
+* 临时脚本/结果：`tmp/guest-browse-regression.ps1`、`tmp/guest-browse-results.json`、`tmp/GuestPrivacyTestRunner.java`、`tmp/guest-privacy-unit.log`。
+
+临时脚本依赖本机 Docker、开发账号、本机 Redis/数据库配置，不是通用 CI 测试。
+不要复制运行历史 `tmp/full-functional.ps1` 作为本轮复测：该脚本包含新账号、密码等额外操作，超出当前清单。
+
+=== 构建与环境限制
+
+此前多模块 Maven 测试遇到本地模块依赖缺失/编译问题，不能宣称整个后端 Maven 测试套件通过。
+缓存权限测试最终复用了现有测试 classpath，单独编译并执行上述 4 项；该临时方式依赖本机路径。
+后续应独立整理 Maven 构建环境，再纳入标准测试命令，不要用临时 runner 代替完整 CI。
+
+曾因受限执行环境下的端口查询而误判服务停止。完整本机权限复查确认前端、Nacos 和业务端口正常，HTTP 实测返回成功。
+以后遇到“拒绝连接”，先区分浏览器旧错误标签、执行权限、前端代理、网关与实际后端状态；不能仅凭一次端口结果要求重启全部服务。
+
+== 暂未测试或未完整覆盖
+
+* 搜索：检索、索引同步、筛选、排序和分页，明确暂不做。
+* 评论：发布、回复、点赞、删除、分页与权限，明确暂不做；现有不可用提示仍可能出现。
+* 视频上传、播放、视频笔记完整生命周期：本轮浏览器回归未执行。
+* 大文件、超多图片、上传中断重试、长时间 OSS 签名过期后自动续签、对象回收：未完整覆盖。
+* 新账号注册、真实短信投递、密码登录/修改、账号注销：未作为本轮浏览器回归目标。
+* 自定义头像此前轮次验证过个人主页、卡片、详情和关系列表；最后一轮没有重新上传头像。
+* 资料中所有生日、性别、小哈书号和昵称边界组合：未穷举。
+* 大数据量分页、滚动加载、弱网、请求取消、极端快速切号和多标签页账号同步：未完成系统性覆盖。已有乱序响应防护不代表全部这些场景通过。
+* 所有移动端尺寸、其他浏览器、键盘/读屏完整无障碍、自动化逐帧视觉比较：未覆盖。
+* 生产部署、压力/容量、长期稳定性、MQ 故障恢复及所有并发删除竞态：不属于最后一轮回归。
+
+== 重构后的最小回归顺序
+
+. 确认实际前端运行目录和代理目标；不改本文动画参数。
+. 游客刷新发现页并打开公开详情；验证图片及登录提示；确认匿名互动请求仍被网关拦截。
+. 账号 A 从详情进入登录：原笔记不关闭，互动状态重读；刷新后重新打开验证持久化。
+. A 点赞/收藏/关注；退出，登录 B，验证不继承 A 的个人状态；B 独立关注 A 并刷新，再切回 A。
+. 验证关注列表、粉丝列表、计数、收藏和赞过列表；取消后检查移除及刷新结果。
+. 修改并清空测试简介；上传新测试图片，发布/编辑/删除专用笔记，检查列表和详情同步。
+. 以专用笔记验证作者、其他账号、游客，以及本地/Redis 缓存中的私密权限；不能使用原有真实内容做破坏性测试。
+. 检查刷新、前进后退、滚动位置、错误状态和原动画；构建验证；恢复测试资料与互动，清理专用笔记。
+
+如有失败，记录页面、账号、请求、预期、实际、修复文件和复测证据。
+需要重启后端时告知使用者从 IDEA 操作；不要自行重启，更不要改为后台运行。

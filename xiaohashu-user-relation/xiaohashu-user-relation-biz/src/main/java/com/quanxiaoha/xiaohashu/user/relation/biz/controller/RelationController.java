@@ -30,6 +30,8 @@ public class RelationController {
 
     @Resource
     private RelationService relationService;
+    @Resource
+    private com.quanxiaoha.xiaohashu.oss.api.FileReadFeignApi avatarSigner;
 
     /**
      * 关注用户。
@@ -59,7 +61,13 @@ public class RelationController {
     @ApiOperationLog(description = "查询用户关注列表")
     public PageResponse<FindFollowingUserRspVO> findFollowingList(
             @Validated @RequestBody FindFollowingListReqVO findFollowingListReqVO) {
-        return relationService.findFollowingList(findFollowingListReqVO);
+        var page = relationService.findFollowingList(findFollowingListReqVO);
+        if (page.isSuccess() && page.getData() != null && page.getData().stream()
+                .anyMatch(user -> user.getAvatar() != null && !user.getAvatar().isBlank())) {
+            var signed = avatarSigner.sign(page.getData().stream().map(FindFollowingUserRspVO::getAvatar).toList());
+            for (int i = 0; i < signed.size(); i++) page.getData().get(i).setAvatar(signed.get(i));
+        }
+        return page;
     }
 
     /**
@@ -70,7 +78,13 @@ public class RelationController {
     @ApiOperationLog(description = "查询用户粉丝列表")
     public PageResponse<FindFansUserRspVO> findFansList(
             @Validated @RequestBody FindFansListReqVO findFansListReqVO) {
-        return relationService.findFansList(findFansListReqVO);
+        var page = relationService.findFansList(findFansListReqVO);
+        if (page.isSuccess() && page.getData() != null && page.getData().stream()
+                .anyMatch(user -> user.getAvatar() != null && !user.getAvatar().isBlank())) {
+            var signed = avatarSigner.sign(page.getData().stream().map(FindFansUserRspVO::getAvatar).toList());
+            for (int i = 0; i < signed.size(); i++) page.getData().get(i).setAvatar(signed.get(i));
+        }
+        return page;
     }
 
     /**

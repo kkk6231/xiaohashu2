@@ -18,8 +18,8 @@
           <input 
             v-model="searchKeyword"
             type="text" 
-            placeholder="搜索小哈书" 
-            class="w-[480px] h-10 px-4 py-2 rounded-full bg-[#f6f6f6] focus:outline-none text-sm caret-[#ff2442]"
+            placeholder="搜索桔子社区"
+            class="w-[480px] h-10 px-4 py-2 rounded-full bg-[#f6f6f6] focus:outline-none text-sm caret-[#d27c49]"
             @keyup.enter="handleSearch"
           />
           <div class="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-2">
@@ -44,7 +44,6 @@
       </div>
       <!-- 右侧按钮容器 -->
       <div class="flex items-center">
-        <span class="cursor-not-allowed text-gray-600 px-5 py-2.5 rounded-full hover:bg-gray-100 hover:text-gray-800">创作中心</span>
         <a href="https://www.quanxiaoha.com/column/" target="_blank" class="text-gray-600 px-5 py-2.5 rounded-full hover:bg-gray-100 hover:text-gray-800">实战专栏</a>
       </div>
     </div>

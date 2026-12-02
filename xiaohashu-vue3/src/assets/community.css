@@ -1,0 +1,47 @@
+/* 桔子社区公共视觉层。仅颜色、排版与布局，不修改动画、过渡和交互。 */
+:root{--color-primary-label:#303933;--color-secondary-label:#697263;--color-tertiary-label:#858b7e;--color-active-background:#eeebe2;--color-border:#e7e4dc}
+/* 长短页面及弹窗切换时保持相同的滚动条占位。 */
+html{scrollbar-gutter:stable}
+@supports not (scrollbar-gutter:stable){html{overflow-y:scroll}}
+body.community-theme{background:#f6f4f0;color:#303933;font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif}
+.community-theme .bg-white{background-color:#fdfcf9}
+.community-theme .border-gray-100,.community-theme .border-gray-200{border-color:#e7e4dc}
+.community-theme input,.community-theme textarea,.community-theme select{caret-color:#d27c49;accent-color:#d27c49;font-family:inherit}
+.community-theme input:not([type=checkbox]):not([type=radio]):focus,.community-theme textarea:focus,.community-theme select:focus{outline-color:#d27c49;border-color:#d27c49}
+.community-theme button{font-family:inherit}
+.community-theme button.is-following,.community-theme button.followed{background:#eeebe2;color:#697263;border:1px solid #dddcd2;font-weight:500}
+.community-theme button.is-following:hover,.community-theme button.followed:hover{background:#e5e2d8;color:#454d42}
+.community-theme button:disabled{cursor:not-allowed;opacity:.55}
+.list-pagination{display:flex;align-items:center;justify-content:center;gap:20px;padding:18px 0 30px;color:#787e72;font-size:13px}
+.list-pagination button,.manual-load{border:1px solid #deddd3;border-radius:6px;background:#fdfcf9;color:#555f50;padding:9px 16px;cursor:pointer;font-size:13px}
+.community-theme [role=alert]{color:#9b5b35}
+.profile-page{max-width:820px;margin:auto;min-height:70vh}
+.profile-summary{background:#fdfcf9;border:1px solid #e8e5de;border-radius:8px;padding:20px 14px;justify-content:flex-start}
+.profile-summary>div{width:100%;background:transparent}
+.profile-page .user-nickname{font-size:24px;font-weight:700;color:#303933;line-height:1.5}
+.profile-page .user-image{width:100px;height:100px;object-fit:cover;border:3px solid #f0ede3}
+.profile-page .info{margin-left:25px;min-width:0;flex:1}
+.profile-page .masonry-grid{display:block;width:100%;padding:0}
+.profile-page .masonry-column{padding:0;width:100%}
+.profile-page .masonry-item{margin-bottom:16px}
+.profile-page .bottom-line{color:#969b8c;font-size:12px}
+.relation-page{background:#fdfcf9;border:1px solid #e8e5de;border-radius:8px;padding:26px;min-height:420px}
+.relation-heading h1{font-size:22px;font-weight:700;margin:0 0 7px}.relation-heading p{color:#858b7e;font-size:13px;margin-bottom:24px}
+.community-theme .fixed button.rounded-full{border-radius:7px}
+.community-theme .fixed .bg-white{box-shadow:0 12px 48px #38372f0a}
+.community-theme .fixed .bg-white .bg-white{box-shadow:none}
+.community-theme .fixed h1.title{font-size:22px;font-weight:700;line-height:1.6;color:#303933}
+.community-theme .fixed .title+div{line-height:1.8}
+.community-theme .fixed h2{color:#303933;font-size:20px;letter-spacing:0}
+.community-theme .fixed input[type=text],.community-theme .fixed textarea,.community-theme .fixed select{background-color:#f7f5f0}
+.community-theme .fixed input[type=text],.community-theme .fixed textarea{font-size:15px}
+.community-theme .fixed input::placeholder,.community-theme .fixed textarea::placeholder{color:#969b8c}
+.community-theme .fixed [class*="text-gray-500"]{color:#7d8475}
+.community-theme .fixed [class*="bg-gray-100"]{background-color:#eeece4}
+.community-theme .note-card:not(.feed-card){background:#fdfcf9;border:1px solid #e8e5de;border-radius:7px;overflow:hidden}
+.community-theme .feed-card{background:#fdfcf9}
+@media(max-width:700px){.profile-summary{padding:10px 0}.profile-summary>div{padding:16px}.profile-page .user-image{width:70px;height:70px}.profile-page .info{margin-left:16px}.profile-page .user-nickname{font-size:20px}.relation-page{padding:18px}.profile-summary .gap-8{gap:16px}}
+
+.profile-page button[class*="bg-[#d27c49]"],.relation-page .follow-button{border-radius:6px}
+.relation-page nav a{border-radius:6px}
+.community-theme .fixed input[type=text],.community-theme .fixed textarea{padding-left:12px}

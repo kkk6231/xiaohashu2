@@ -33,7 +33,7 @@ class NoteDeleteTest {
         ReflectionTestUtils.setField(service, "noteInteractionMapper", interactionMapper);
         ReflectionTestUtils.setField(service, "noteCountEventService", events);
         ReflectionTestUtils.setField(service, "rocketMQTemplate", mq);
-        when(interactionMapper.findNote(10L)).thenReturn(
+        when(interactionMapper.findNoteForUpdate(10L)).thenReturn(
                 NoteDO.builder().id(10L).creatorId(20L).status(1).build());
         request = new DeleteNoteReqVO();
         request.setId(10L);
@@ -61,7 +61,7 @@ class NoteDeleteTest {
     /** 重复删除已删除笔记，直接成功且不再更新或发送事件。 */
     @Test
     void alreadyDeletedNoteHasNoSideEffects() {
-        when(interactionMapper.findNote(10L)).thenReturn(
+        when(interactionMapper.findNoteForUpdate(10L)).thenReturn(
                 NoteDO.builder().id(10L).creatorId(20L).status(2).build());
         service.deleteNote(request);
         verifyNoInteractions(noteMapper, events, mq);

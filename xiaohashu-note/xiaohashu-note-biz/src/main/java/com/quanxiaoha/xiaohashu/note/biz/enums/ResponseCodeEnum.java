@@ -32,6 +32,8 @@ public enum ResponseCodeEnum implements BaseExceptionInterface {
     NOTE_ALREADY_COLLECTED("NOTE-20010", "您已经收藏过该笔记"),
     NOTE_CONTENT_LOAD_FAIL("NOTE-20012", "笔记内容加载失败，请稍后重试"),
     NOTE_AUTHOR_LOAD_FAIL("NOTE-20013", "作者信息加载失败，请稍后重试"),
+    NOTE_INTERACTION_SEND_FAIL("NOTE-20014", "操作发送失败，请稍后重试"),
+    NOTE_INTERACTION_RESULT_UNKNOWN("NOTE-20015", "操作结果暂未确认，请稍后刷新状态"),
     NOTE_NOT_COLLECTED("NOTE-20011", "您未收藏该篇笔记，无法取消收藏"),
     ;
 

@@ -251,4 +251,4 @@ const showControls = ref(false)
 button {
   transition: all 0.2s ease;
 }
-</style> 
+</style>

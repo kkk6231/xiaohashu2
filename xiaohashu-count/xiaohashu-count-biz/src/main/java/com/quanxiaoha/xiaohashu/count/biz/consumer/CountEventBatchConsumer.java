@@ -94,6 +94,13 @@ public class CountEventBatchConsumer {
             }
             deltas = Map.of("worksTotal", -1L, "likesReceivedTotal", -event.getRemovedLikeTotal(),
                     "collectsReceivedTotal", -event.getRemovedCollectTotal());
+        } else if ("NOTE_DELETED_INTERACTION".equals(event.getEventType())) {
+            long likes = event.getRemovedLikeTotal();
+            long collects = event.getRemovedCollectTotal();
+            if (Math.abs(likes) > 1 || Math.abs(collects) > 1 || Math.abs(likes) + Math.abs(collects) != 1) {
+                throw new IllegalArgumentException("迟到互动补偿必须为单个正负增量");
+            }
+            deltas = Map.of("likesReceivedTotal", likes, "collectsReceivedTotal", collects);
         } else {
             throw new IllegalArgumentException("未知作品计数事件");
         }

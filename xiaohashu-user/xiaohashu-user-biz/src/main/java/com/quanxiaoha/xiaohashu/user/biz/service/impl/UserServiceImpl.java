@@ -143,8 +143,8 @@ public class UserServiceImpl implements UserService {
 
         // 个人简介
         String introduction = updateUserInfoReqVO.getIntroduction();
-        if (StringUtils.isNotBlank(introduction)) {
-            Preconditions.checkArgument(ParamUtils.checkLength(introduction, 100), ResponseCodeEnum.INTRODUCTION_VALID_FAIL.getErrorMessage());
+        if (Objects.nonNull(introduction)) {
+            Preconditions.checkArgument(introduction.isEmpty() || ParamUtils.checkLength(introduction, 100), ResponseCodeEnum.INTRODUCTION_VALID_FAIL.getErrorMessage());
             userDO.setIntroduction(introduction);
             needUpdate = true;
         }
@@ -167,6 +167,9 @@ public class UserServiceImpl implements UserService {
             // 更新用户信息
             userDO.setUpdateTime(LocalDateTime.now());
             userDOMapper.updateByPrimaryKeySelective(userDO);
+            // 写库成功后失效作者资料缓存，避免详情及关系列表继续读取旧昵称。
+            LOCAL_CACHE.invalidate(userDO.getId());
+            redisTemplate.delete(RedisKeyConstants.buildUserInfoKey(userDO.getId()));
         }
         return Response.success();
     }
@@ -204,8 +207,8 @@ public class UserServiceImpl implements UserService {
         UserDO userDO = UserDO.builder()
                 .id(userId)
                 .phone(phone)
-                .xiaohashuId(xiaohashuId) // 自动生成小红书号 ID
-                .nickname("小红薯" + xiaohashuId) // 自动生成昵称, 如：小红薯10000
+                .xiaohashuId(xiaohashuId) // 自动生成社区号
+                .nickname("用户" + xiaohashuId) // 自动生成社区默认昵称
                 .status(StatusEnum.ENABLE.getValue()) // 状态为启用
                 .createTime(LocalDateTime.now())
                 .updateTime(LocalDateTime.now())
@@ -327,6 +330,10 @@ public class UserServiceImpl implements UserService {
         if (StringUtils.isNotBlank(userInfoRedisValue)) {
             // 将存储的 Json 字符串转换成对象，并返回
             FindUserByIdRspDTO findUserByIdRspDTO = JsonUtils.parseObject(userInfoRedisValue, FindUserByIdRspDTO.class);
+            // Redis 中的 JSON null 是防穿透标记，应与数据库未找到时返回相同业务错误。
+            if (findUserByIdRspDTO == null) {
+                throw new BizException(ResponseCodeEnum.USER_NOT_FOUND);
+            }
             // 异步线程中将用户信息存入本地缓存
             threadPoolTaskExecutor.submit(() -> {
                 // 写入本地缓存
@@ -398,7 +405,8 @@ public class UserServiceImpl implements UserService {
         List<FindUserByIdRspDTO> findUserByIdRspDTOS = Lists.newArrayList();
         if (CollUtil.isNotEmpty(redisValues)) {
             findUserByIdRspDTOS = redisValues.stream()
-                    .map(value -> JsonUtils.parseObject(String.valueOf(value), FindUserByIdRspDTO.class)).toList();
+                    .map(value -> JsonUtils.parseObject(String.valueOf(value), FindUserByIdRspDTO.class))
+                    .collect(Collectors.toCollection(ArrayList::new));
         }
 
         // 如果被查询的用户信息，都在 Redis 缓存中, 则直接返回

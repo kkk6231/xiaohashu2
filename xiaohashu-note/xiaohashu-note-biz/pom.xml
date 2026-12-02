@@ -18,6 +18,11 @@
     <dependencies>
         <dependency>
             <groupId>com.quanxiaoha</groupId>
+            <artifactId>xiaohashu-oss-api</artifactId>
+            <version>${revision}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.quanxiaoha</groupId>
             <artifactId>xiaohashu-user-relation-api</artifactId>
             <version>${revision}</version>
         </dependency>

@@ -38,8 +38,10 @@ defineEmits(['update:modelValue'])
 
 .tab-list {
   display: flex;
-  gap: 5px;
-  justify-content: center;
+  gap: 18px;
+  border-bottom:1px solid #e7e4de;
+  padding-bottom:8px;
+  justify-content: flex-start;
 }
 
 .tab-item {
@@ -62,8 +64,8 @@ defineEmits(['update:modelValue'])
     color: var(--color-primary-label);
   font-weight: 600;
   /* padding: 0px 16px; */
-  background-color: #f5f5f5;
-  border-radius: 20px;
+  background-color: #eee9df;
+  border-radius: 6px;
 }
 
 .tab-item:hover {
@@ -79,4 +81,4 @@ defineEmits(['update:modelValue'])
 .tab-item.active .tab-count {
   color: #333;
 }
-</style> 
+</style>

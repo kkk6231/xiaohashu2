@@ -1,5 +1,7 @@
 package com.quanxiaoha.xiaohashu.count.biz.service.impl;
 
+import com.quanxiaoha.xiaohashu.count.biz.exception.CountQueryParameterException;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quanxiaoha.xiaohashu.count.api.dto.*;
@@ -165,11 +167,11 @@ public class CountServiceImpl implements CountService {
     /** 直接从 Redis 批量读取计数，不查询数据库。 */
     private List<Long[]> readCounts(String type, List<Long> ids) {
         if (ids == null || ids.isEmpty() || ids.size() > MAX_QUERY_BATCH_SIZE) {
-            throw new IllegalArgumentException("计数查询 ID 必须为正数，且数量在 1 到 100 之间");
+            throw new CountQueryParameterException("计数查询 ID 必须为正数，且数量在 1 到 100 之间");
         }
         for (Long id : ids) {
             if (id == null || id <= 0) {
-                throw new IllegalArgumentException("计数查询 ID 必须为正数，且数量在 1 到 100 之间");
+                throw new CountQueryParameterException("计数查询 ID 必须为正数，且数量在 1 到 100 之间");
             }
         }
         List<String> fields = fieldNamesFor(type);

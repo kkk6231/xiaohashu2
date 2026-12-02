@@ -37,7 +37,7 @@ instance.interceptors.response.use(function (response) {
     
     // 超出 2xx 范围的状态码都会触发该函数。
     // 对响应错误做点什么
-    let status = error.response.status
+    let status = error.response?.status
 
     if (status === 401) {
         console.log("====================== 401")
@@ -46,7 +46,7 @@ instance.interceptors.response.use(function (response) {
         // 获取 store 实例并清除登录状态
         const userStore = useUserStore();
         userStore.logout();
-    } else {
+    } else if (!error.config?.silent) {
         // 显示错误信息
         const msg = error.response?.data?.message || '请求失败';
         message.show(msg);

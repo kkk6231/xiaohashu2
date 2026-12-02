@@ -24,11 +24,12 @@
 
         <!-- 登录内容 -->
         <div class="text-center px-[72px] py-10">
-          <h2 class="text-[18px] font-bold mb-12">手机号登录</h2>
+          <p class="text-sm text-[#d27c49] mb-3">桔子社区</p>
+          <h2 class="text-[18px] font-bold mb-8">手机号登录</h2>
           
           <!-- 手机号输入 -->
           <div class="relative mb-4">
-            <div class="flex items-center bg-[#f4f4f4] rounded-3xl h-[48px] px-4">
+            <div class="flex items-center bg-[#f2efe7] rounded-lg h-[48px] px-4">
               <div class="flex items-center text-[15px] text-gray-800">
                 <span>+86</span>
                 <div class="mx-2 w-[1px] h-[14px] bg-[#ddd]"></div>
@@ -36,7 +37,7 @@
               <input 
                 type="text" 
                 placeholder="输入手机号" 
-                class="flex-1 outline-none text-[15px] ml-1 bg-transparent caret-[#ff2442]"
+                class="flex-1 outline-none text-[15px] ml-1 bg-transparent caret-[#d27c49]"
                 v-model="formattedPhone"
                 maxlength="13"
                 @input="formatPhoneNumber"
@@ -46,11 +47,11 @@
 
           <!-- 验证码输入 -->
           <div class="relative mb-8">
-            <div class="flex items-center bg-[#f4f4f4] rounded-3xl h-[48px] px-4">
+            <div class="flex items-center bg-[#f2efe7] rounded-lg h-[48px] px-4">
               <input 
                 type="text" 
                 placeholder="输入验证码" 
-                class="flex-1 outline-none text-[15px] bg-transparent caret-[#ff2442]"
+                class="flex-1 outline-none text-[15px] bg-transparent caret-[#d27c49]"
                 v-model="code"
                 maxlength="6"
                 @input="formatCode"
@@ -68,7 +69,7 @@
 
           <!-- 登录按钮 -->
           <button 
-            class="w-full bg-[#ff2442] text-white rounded-full h-[48px] text-[16px] cursor-pointer
+            class="w-full bg-[#d27c49] text-white rounded-full h-[48px] text-[16px] cursor-pointer
             font-bold hover:bg-opacity-90 mt-5"
             @click="handleLogin"
           >
@@ -81,9 +82,9 @@
               <input type="checkbox" class="w-4 h-4" v-model="agreeTerms">
               <div>
                 <span>我已阅读并同意</span>
-                <a href="#" class="text-[#13386c] cursor-pointer">《用户协议》</a>
-                <a href="#" class="text-[#13386c] cursor-pointer">《隐私政策》</a>
-                <a href="#" class="text-[#13386c] cursor-pointer">《儿童/青少年个人信息保护规则》</a>
+                <span class="text-gray-600">《用户协议》</span>
+                <span class="text-gray-600">《隐私政策》</span>
+                <span class="text-gray-600">《儿童/青少年个人信息保护规则》</span>
               </div>
             </div>
           </div>
@@ -105,7 +106,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, onUnmounted, watch } from 'vue'
 import gsap from 'gsap'
 import { message } from '@/utils/message'
 import TermsConfirmModal from './TermsConfirmModal.vue'
@@ -136,6 +137,12 @@ const showTermsConfirm = ref(false)
 // 倒计时
 const countdown = ref(0)
 let timer = null
+watch(phone, () => {
+  code.value = ''
+  countdown.value = 0
+  if (timer) clearInterval(timer)
+  timer = null
+})
 
 const onClose = () => {
   emit('update:visible', false)
@@ -149,11 +156,11 @@ const isPhoneValid = computed(() => {
 // 按钮样式计算属性
 const buttonClass = computed(() => {
   if (countdown.value > 0) {
-    return 'text-[#fe2c55]/40 cursor-not-allowed'
+    return 'text-[#d27c49]/40 cursor-not-allowed'
   }
   return isPhoneValid.value 
-    ? 'text-[#fe2c55] hover:text-[#f4294f]' 
-    : 'text-[#fe2c55]/60 cursor-not-allowed'
+    ? 'text-[#d27c49] hover:text-[#bd6937]'
+    : 'text-[#d27c49]/60 cursor-not-allowed'
 })
 
 // 获取验证码

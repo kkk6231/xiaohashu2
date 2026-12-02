@@ -1,0 +1,42 @@
+/* 仅 B 版静态预览：中文阅读优先，不影响正式站点及 A 版。 */
+.feed{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif;font-size:15px;color:#303433;background:#f6f4f0}
+.feed .brand{letter-spacing:0;font-size:23px}
+.feed .topbar{height:72px}
+.feed .nav{font-size:15px;color:#656a65;gap:32px}
+.feed .layout{max-width:1120px;grid-template-columns:165px minmax(0,635px) 250px;gap:25px;margin:26px auto}
+.feed .rail{padding-top:6px}
+.feed .rail h1{font-family:inherit;font-size:21px;font-weight:700;letter-spacing:0;margin:0 0 8px}
+.feed .rail p{font-size:12px;color:#787c76;line-height:1.8;margin-bottom:20px}
+.feed .rail a{font-size:14px;color:#5d655c;padding:11px 0}
+.feed .rail a.active{font-weight:700;color:#c56a34}
+.feed .rail .foot{font-size:12px;color:#85877f;margin-top:50px}
+.feed .composer{padding:18px 20px;margin-bottom:20px;border-radius:7px}
+.feed .composer .prompt{font-size:15px;color:#777d73}
+.feed .composer .tools{font-size:13px;padding-top:12px;margin-top:15px;color:#697262}
+.feed .primary{font-size:13px;letter-spacing:0;padding:9px 17px;font-weight:600}
+.feed .stream-head{font-size:12px;color:#777d73;padding-bottom:12px}
+.feed .stream-head strong{font-size:15px;color:#383f35}
+.feed .entry{padding:21px;margin-bottom:16px;border-radius:7px}
+.feed .userline strong{font-size:15px}
+.feed .userline small{font-size:12px;color:#858980;margin-top:5px}
+.feed .entry h2{font-size:18px;font-weight:700;letter-spacing:0;line-height:1.55;margin:17px 0 9px}
+.feed .entry p{font-size:15px;color:#4c544a;line-height:1.85;margin:0 0 15px}
+.feed .entry .photo-grid{grid-template-columns:1.35fr 1fr}
+.feed .entry .photo-grid .art{height:194px}
+.feed .entry .art{height:195px}
+.feed .entry .tags{font-size:13px;color:#667e56;margin-top:13px}
+.feed .entry .follow{font-size:13px;color:#666e5a;padding:6px 12px;background:#f1f0e8}
+.feed .entry .entry-foot{font-size:14px;color:#676f60;margin-top:15px;padding-top:14px}
+.feed .entry .entry-foot small{font-size:12px;color:#8b8e84}
+.feed .aside{padding-top:0}
+.feed .aside .card{padding-bottom:21px;margin-bottom:20px}
+.feed .aside h3{font-size:15px;font-weight:700;margin:3px 0 12px}
+.feed .aside p{font-size:13px;line-height:1.85;color:#747a6c}
+.feed .aside .welcome-card{padding:20px;background:#efeee5;border-radius:7px;border:1px solid #e4e4d8}
+.feed .aside .topic{font-size:13px;color:#56614e;padding:12px 0}
+.feed .aside .topic small{font-size:11px;color:#858c7e}
+.feed .aside .recommend strong{font-size:14px}
+.feed .aside .recommend small{font-size:12px;color:#858b7f}
+.feed .aside .preview-note{font-size:11px;color:#92968b}
+@media(max-width:1150px){.feed .layout{margin:24px;grid-template-columns:145px minmax(0,1fr)}.feed .aside{display:none}}
+@media(max-width:700px){.feed .layout{display:block;margin:16px 12px}.feed .entry{padding:18px}.feed .brand{font-size:20px}.feed .nav{gap:16px;font-size:14px}.feed .entry .photo-grid{grid-template-columns:1fr}.feed .entry h2{font-size:18px}}

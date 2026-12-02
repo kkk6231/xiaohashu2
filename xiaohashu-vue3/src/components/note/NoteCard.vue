@@ -1,7 +1,12 @@
 <template>
-  <div class="note-card">
+  <div class="note-card" :class="{ 'feed-card': variant === 'feed' }">
+    <div v-if="variant === 'feed'" class="feed-author">
+      <router-link :to="`/user/profile/${note.creatorId}`"><img :src="note.avatar || defaultAvatar" alt="作者头像" @error="useDefaultAvatar" /></router-link>
+      <div><router-link :to="`/user/profile/${note.creatorId}`">{{ note.nickname || '社区用户' }}</router-link><small>{{ note.type === 1 ? '视频笔记' : '图文笔记' }}</small></div>
+    </div>
+    <button v-if="variant === 'feed'" type="button" class="feed-title" @click="$emit('click', note)">{{ note.title || '未命名笔记' }}</button>
     <div 
-      class="relative rounded-lg overflow-hidden"
+      class="relative rounded-lg overflow-hidden note-media"
       @click="$emit('click', note)"
     >
       <img v-if="note.type === 0"
@@ -25,26 +30,17 @@
     </div>
 
     <div class="p-[12px]">
-      <h3 class="note-title">{{ note.title }}</h3>
+      <button v-if="variant !== 'feed'" type="button" class="note-title text-left w-full cursor-pointer" @click="$emit('click', note)">{{ note.title }}</button>
       <div class="flex items-center">
-        <router-link :to="`/user/profile/${note.creatorId}`">
+        <router-link v-if="variant !== 'feed'" :to="`/user/profile/${note.creatorId}`">
           <img
-          v-if="note.avatar"
-          :src="note.avatar" 
+          :src="note.avatar || defaultAvatar"
+          alt="作者头像"
+          @error="useDefaultAvatar"
           class="w-[20px] h-[20px] mr-[6px] rounded-full border border-gray-200"
         />
-          <div 
-            v-else 
-            class="w-[20px] h-[20px] mr-[6px] rounded-full border border-gray-200
-             flex items-center justify-center bg-gray-100 text-gray-400"
-          >
-            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-              <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" stroke-width="2" stroke-linecap="round"/>
-              <circle cx="12" cy="7" r="4" stroke-width="2" stroke-linecap="round"/>
-            </svg>
-          </div>
         </router-link>
-        <span class="text-[12px] text-gray-600 hover:text-gray-800 flex-1 truncate">
+        <span v-if="variant !== 'feed'" class="text-[12px] text-gray-600 hover:text-gray-800 flex-1 truncate">
           <router-link :to="`/user/profile/${note.creatorId}`">
             {{ note.nickname }}
           </router-link>
@@ -52,14 +48,17 @@
         <button 
           class="flex items-center transition-colors group"
           @click.stop="toggleLike"
+          :disabled="likeBusy"
+          :aria-label="isLiked ? '取消卡片点赞' : '点赞卡片'"
+          :aria-pressed="isLiked"
         >
           <svg 
             class="w-[16px] h-[16px] transition-all duration-300" 
             :class="{'scale-animation': isLiked}"
             viewBox="0 0 24 24" 
             :style="{
-              fill: isLiked ? '#fe2c55' : 'none',
-              stroke: isLiked ? '#fe2c55' : 'currentColor'
+              fill: isLiked ? '#d27c49' : 'none',
+              stroke: isLiked ? '#d27c49' : 'currentColor'
             }"
             stroke-width="2"
           >
@@ -69,34 +68,46 @@
             class="ml-1 text-[12px] text-gray-600 transition-all duration-300"
             :class="{'scale-animation': isLiked}"
           >
-            {{ likeCount || 0 }}
+            {{ likeCount ?? '—' }}
           </span>
         </button>
+        <button v-if="variant === 'feed'" type="button" class="feed-detail" @click="$emit('click', note)">查看详情 →</button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, inject } from 'vue'
+import { ref, computed, inject, watch } from 'vue'
 import { likeNote, unlikeNote } from '@/api/note'
 import { message } from '@/utils/message'
 import { useUserStore } from '@/stores/user'
+import defaultAvatar from '@/assets/avatar.png'
+
+const useDefaultAvatar = event => {
+  if (event.target.getAttribute('src') !== defaultAvatar) event.target.src = defaultAvatar
+}
 
 const userStore = useUserStore()
 
 const props = defineProps({
+  variant: { type: String, default: 'card' },
   note: {
     type: Object,
     required: true
   }
 })
 
-defineEmits(['click'])
+const emit = defineEmits(['click', 'like-change'])
 
 // 点赞状态
-const isLiked = ref(false)
-const likeCount = ref(props.note.likeTotal)
+const isLiked = ref(!!props.note.liked)
+const likeCount = ref(props.note.likeTotal ?? null)
+const likeBusy = ref(false)
+watch(() => [props.note.liked, props.note.likeTotal], ([liked, total]) => {
+  isLiked.value = !!liked
+  likeCount.value = total ?? null
+})
 
 
 // 登录状态控制
@@ -104,45 +115,32 @@ const isLoggedIn = computed(() => !!userStore.token)
 const showLoginModal = inject('showLoginModal')
 
 // 切换点赞状态
-const toggleLike = () => {
+const toggleLike = async () => {
   if (!isLoggedIn.value) {
     showLoginModal.value = true
     return
   }
-
-
-  // 更新点赞数
-  if (!isLiked.value) {
-    likeNote(props.note.id).then(res => {
-      console.log('点赞了, ' + props.note.id)
-      if (res.success) {
-        // 如果是数字，就加1
-        if (!isNaN(likeCount.value)) {
-          likeCount.value = parseInt(likeCount.value) + 1
-        }
-      } else {
-        message.show(res.message)
-      }
-    })
-    
-  } else {
-    unlikeNote(props.note.id).then(res => {
-      console.log('取消点赞了, ' + props.note.id)
-      if (res.success) {
-        // 如果是数字，就减1
-        if (!isNaN(likeCount.value)) {
-          likeCount.value = Math.max(0, parseInt(likeCount.value) - 1)
-        }
-      } else {
-        message.show(res.message)
-      }
-    })
-  }
-  isLiked.value = !isLiked.value
+  if (likeBusy.value) return
+  likeBusy.value = true
+  try {
+    const wasLiked = isLiked.value
+    const res = await (wasLiked ? unlikeNote : likeNote)(props.note.id)
+    if (!res.success) { message.show(res.message); return }
+    isLiked.value = !wasLiked
+    if (likeCount.value !== null) likeCount.value = Math.max(0, Number(likeCount.value) + (wasLiked ? -1 : 1))
+    emit('like-change', {liked: isLiked.value, likeTotal: likeCount.value})
+  } catch (error) {
+    console.error('卡片点赞操作失败', error)
+  } finally { likeBusy.value = false }
 }
 </script>
 
 <style scoped>
+.feed-card{background:#fdfcf9;border:1px solid #e8e5de;border-radius:7px;padding:21px;color:#303933}
+.feed-author{display:flex;align-items:center;gap:11px;margin-bottom:17px}.feed-author img{width:38px;height:38px;border-radius:50%;object-fit:cover}.feed-author a{font-size:15px;font-weight:600}.feed-author small{display:block;font-size:12px;color:#858980;margin-top:4px}
+.feed-title{display:block;text-align:left;font-size:18px;font-weight:700;line-height:1.6;margin-bottom:15px;cursor:pointer;overflow-wrap:anywhere}
+.feed-card .note-media{border-radius:5px;background:#f0eee8}.feed-card .note-media>img,.feed-card .note-media>video{width:100%;max-height:380px;object-fit:contain;border:0;border-radius:5px}
+.feed-card>div:last-child{padding:16px 0 0;margin-top:16px;border-top:1px solid #ece9e2}.feed-card>div:last-child>div{gap:22px}.feed-detail{margin-left:auto;font-size:13px;color:#717b67;cursor:pointer}
 .note-title {
     margin-bottom: 8px;
     word-break: break-all;

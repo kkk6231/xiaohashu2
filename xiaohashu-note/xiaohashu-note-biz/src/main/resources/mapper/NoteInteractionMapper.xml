@@ -6,4 +6,7 @@
     </select>
     <select id="countLikes" resultType="long">SELECT COUNT(*) FROM t_note_like WHERE note_id = #{noteId} AND status = 1</select>
     <select id="countCollections" resultType="long">SELECT COUNT(*) FROM t_note_collection WHERE note_id = #{noteId} AND status = 1</select>
+    <select id="findNoteForUpdate" resultMap="com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteDOMapper.BaseResultMap">
+        SELECT id, creator_id, status, visible FROM t_note WHERE id = #{noteId} FOR UPDATE
+    </select>
 </mapper>

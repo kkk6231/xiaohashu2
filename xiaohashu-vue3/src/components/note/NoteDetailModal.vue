@@ -10,17 +10,22 @@
       @before-enter="onBeforeEnter"
       @enter="onEnter"
       @leave="onLeave"
+      @after-leave="onDetailClosed"
     >
-      <div v-if="visible" class="fixed inset-0 z-[101] pointer-events-none">
+      <div v-if="visible" class="fixed inset-0 z-[101] pointer-events-none flex items-center justify-center">
+        <button type="button" aria-label="关闭笔记详情" @click="onClose"
+          class="absolute top-3 right-3 w-9 h-9 bg-white rounded-lg text-gray-600 pointer-events-auto cursor-pointer flex items-center justify-center">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 6l12 12M18 6L6 18" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
         <div 
-          class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 bg-white h-[90vh] 
-          max-w-[90%] md:max-w-[85%] lg:max-w-[80%] xl:max-w-[70%] 2xl:max-w-[60%] w-auto rounded-lg flex overflow-hidden pointer-events-auto"
+          class="note-detail-dialog relative bg-white h-[90vh]
+          max-w-[90%] md:max-w-[85%] lg:max-w-[80%] xl:max-w-[70%] 2xl:max-w-[60%] w-[1100px] rounded-lg flex overflow-hidden pointer-events-auto"
           ref="modalRef"
         >
           <!-- 左侧图片区域 -->
-          <div class="h-full flex-1 flex items-center justify-center overflow-hidden">
+          <div class="note-detail-media h-full flex-1 flex items-center justify-center overflow-hidden">
             <div class="h-full w-full flex items-center justify-center">
-              <ImageCarousel v-if="currNote.type === 0" :images="currNote.imgUris || []" class="h-full w-full" />
+              <ImageCarousel v-if="currNote.type === 0" :images="currNote.imgUris || []" class="detail-carousel h-full w-full" />
               <VideoPlayer v-else
                       :video-url="currNote.videoUri" 
                       :autoplay="true"
@@ -29,17 +34,24 @@
           </div>
 
           <!-- 右侧内容区域 -->
-          <div class="w-[480px] min-w-[480px] flex flex-col bg-white">
+          <div class="note-detail-side w-[480px] min-w-[480px] flex flex-col bg-white">
+            <PageSkeleton v-if="!detailReady && !detailError" variant="list" label="正在加载笔记详情" class="p-6" />
+            <div v-if="detailError" role="alert" class="p-8 text-center text-gray-500">
+              <p>{{ detailError }}</p><button class="mt-3 text-[#d27c49]" @click="onClose">关闭笔记</button>
+            </div>
 
             <!-- 作者信息 -->
             <div 
+              v-if="detailReady"
               class="p-[24px] flex items-center sticky top-0 bg-white"
               :class="{'border-b border-gray-100': isScrolled}"
               ref="authorInfoRef"
             >
               <router-link :to="`/user/profile/${currNote.creatorId}`">
                       <img 
-                      :src="currNote.avatar" 
+                      :src="currNote.avatar || defaultAvatar"
+                      alt="作者头像"
+                      @error="useDefaultAvatar"
                       class="w-[40px]! h-[40px]! rounded-full"
                     />
               </router-link>
@@ -50,15 +62,18 @@
               
 
               <button 
-              v-if="!userStore.token || userStore.profile.userId !== currNote.creatorId"
+              v-if="!userStore.token || String(userStore.profile.userId) !== String(currNote.creatorId)"
               @click="handleFollow"
-              class="bg-[#ff2442] text-white px-6 py-2 rounded-full font-bold hover:opacity-90 w-[96px] h-[40px] cursor-pointer">
-                关注
+              :class="{ 'is-following': currNote.following }"
+              :disabled="noteFollowBusy || (!!userStore.token && !currNote.followingAvailable)"
+              class="bg-[#d27c49] text-white px-4 py-2 rounded-full font-bold hover:opacity-90 w-[96px] h-[40px] cursor-pointer whitespace-nowrap shrink-0">
+                {{ currNote.following ? '已关注' : '关注' }}
               </button>
             </div>
 
             <!-- 评论区域容器 -->
             <div 
+              v-if="detailReady"
               class="overflow-y-auto flex-1" 
               @scroll="handleScroll"
               ref="scrollContainerRef"
@@ -69,9 +84,27 @@
                 ref="contentRef"
               >
                 <h1 class="title">{{ currNote.title }}</h1>
+                <div v-if="canManageNote" class="flex gap-3 my-3">
+                  <button :disabled="noteMutationBusy" @click="startEditingNote">编辑笔记</button>
+                  <button :disabled="noteMutationBusy" @click="confirmNoteDeletion = true">删除笔记</button>
+                </div>
+                <form v-if="editingNote" class="flex flex-col gap-3 my-3" @submit.prevent="saveEditedNote">
+                  <label>笔记标题<input v-model="editedTitle" aria-label="编辑笔记标题" maxlength="20" required class="block border p-2 w-full" /></label>
+                  <label>笔记正文<textarea v-model="editedContent" aria-label="编辑笔记正文" maxlength="1000" class="block border p-2 w-full" /></label>
+                  <span class="text-gray-500">本次编辑保留原图片或视频。</span>
+                  <div class="flex gap-3">
+                    <button type="submit" :disabled="noteMutationBusy">保存修改</button>
+                    <button type="button" :disabled="noteMutationBusy" @click="editingNote = false">取消编辑</button>
+                  </div>
+                </form>
+                <div v-if="confirmNoteDeletion" class="border p-3 my-3" role="alert">
+                  <p>确定删除这条笔记吗？删除后将不再显示在笔记列表中。</p>
+                  <button :disabled="noteMutationBusy" @click="removeCurrentNote">确认删除笔记</button>
+                  <button :disabled="noteMutationBusy" @click="confirmNoteDeletion = false">暂不删除</button>
+                </div>
                 <div class="note-conten whitespace-pre-wrap">{{ currNote.content }}</div>
                 <ul v-if="currNote.topics && currNote.topics.length > 0" class="text-[#13386c] flex flex-wrap gap-2">
-                  <li v-for="(topic, index) in currNote.topics" :key="index" class="cursor-pointer">#{{topic.name}}</li>
+                  <li v-for="(topic, index) in currNote.topics" :key="index" class="text-[#9b633e]">#{{topic.name}}</li>
                 </ul>
                 <div class="text-gray-500 text-[14px] mt-[12px]">
                   编辑于 {{ currNote.updateTime }}
@@ -82,7 +115,8 @@
               <div class="h-[1px] border-b border-gray-100 mx-[24px]"></div>
 
               <!-- 评论区 -->
-              <CommentList
+              <div v-if="commentsUnavailable" class="p-4 text-gray-500">评论暂不可用，请稍后重试</div>
+              <CommentList v-else
                 :comments="comments"
                 :total="commentTotal"
                 :has-more="hasMoreComments"
@@ -97,10 +131,10 @@
             
 
             <!-- 底部互动区 -->
-            <div class="border-t border-gray-100 p-[16px]">
+            <div v-if="detailReady" class="detail-footer border-t border-gray-100 p-[16px]">
               <div class="flex flex-col text-gray-500 text-[15px]">
                 <!-- 评论输入区域 -->
-                <div class="flex items-center gap-2">
+                <div class="detail-actions-row flex items-center gap-2">
                   <!-- 登录提示/评论输入框 -->
                   <div 
                     v-if="!isLoggedIn"
@@ -116,7 +150,7 @@
                   <!-- 已登录状态显示评论输入框 -->
                   <div 
                     v-else
-                    class="flex flex-col"
+                    class="comment-entry flex flex-col"
                     :class="{ 'w-full': isInputFocused }"
                   >
                     <!-- 回复提示 - 仅在回复时显示 -->
@@ -181,32 +215,34 @@
 
                   <!-- 互动数据 - 仅在输入框未聚焦时显示 -->
                   <div v-if="!isInputFocused" class="flex items-center gap-4 ml-auto text-[#333]">
-                    <div class="flex items-center gap-1 cursor-pointer hover:text-gray-800">
+                    <button type="button" class="flex items-center gap-1 cursor-pointer hover:text-gray-800"
+                      :aria-label="isNoteLiked ? '取消点赞' : '点赞笔记'" :aria-pressed="isNoteLiked" @click="handleNoteLike">
                       <svg 
                         class="w-[20px] h-[20px] transition-all duration-200"
                         :class="[isNoteLiked ? 'animate-like' : 'animate-unlike']"
                         viewBox="0 0 24 24" 
-                        :fill="isNoteLiked ? '#ff2442' : 'none'" 
-                        :stroke="isNoteLiked ? '#ff2442' : 'currentColor'"
-                        @click="handleNoteLike"
+                        :fill="isNoteLiked ? '#d27c49' : 'none'"
+                        :stroke="isNoteLiked ? '#d27c49' : 'currentColor'"
+                        aria-hidden="true"
                       >
                         <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" stroke-width="2"/>
                       </svg>
                       <span>{{ currNote.likeTotal }}</span>
-                    </div>
-                    <div class="flex items-center gap-1 cursor-pointer hover:text-gray-800">
+                    </button>
+                    <button type="button" class="flex items-center gap-1 cursor-pointer hover:text-gray-800"
+                      :aria-label="isNoteCollected ? '取消收藏' : '收藏笔记'" :aria-pressed="isNoteCollected" @click="handleNoteCollect">
                       <svg 
                         class="w-[20px] h-[20px] transition-all duration-200"
                         :class="[isNoteCollected ? 'animate-like' : 'animate-unlike']"
                         viewBox="0 0 24 24" 
                         :fill="isNoteCollected ? '#FF8C00' : 'none'" 
                         :stroke="isNoteCollected ? '#FF8C00' : 'currentColor'"
-                        @click="handleNoteCollect"
+                        aria-hidden="true"
                       >
                         <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                       </svg>
                       <span>{{ currNote.collectTotal }}</span>
-                    </div>
+                    </button>
                     <div 
                       class="flex items-center gap-1 cursor-pointer hover:text-gray-800"
                       @click="focusComment"
@@ -279,7 +315,7 @@
                   <div class="flex items-center gap-2">
                     <!-- 发送按钮 -->
                     <button 
-                      class="w-[64px] h-[40px] text-[16px] text-white bg-[#ff2442] 
+                      class="w-[64px] h-[40px] text-[16px] text-white bg-[#d27c49]
                       rounded-full font-bold cursor-pointer"
                       :class="{'opacity-50': !commentContent.trim() && !commentImage}"
                       @click="handlePublishComment"
@@ -308,9 +344,15 @@ import gsap from 'gsap'
 import CommentList from './CommentList.vue'
 import ImageCarousel from '@/components/common/ImageCarousel.vue'
 import VideoPlayer from '@/components/common/VideoPlayer.vue'
-import { getNoteDetail, likeNote, unlikeNote, collectNote, uncollectNote, isLikedAndCollectedData } from '@/api/note' // 获取笔记详情的API
+import { getNoteDetail, likeNote, unlikeNote, collectNote, uncollectNote, updateNote, deleteNote } from '@/api/note'
+import defaultAvatar from '@/assets/avatar.png'
+import PageSkeleton from '@/components/common/PageSkeleton.vue'
+
+const useDefaultAvatar = event => {
+  if (event.target.getAttribute('src') !== defaultAvatar) event.target.src = defaultAvatar
+}
 import { getCommentList, publishComment, getChildCommentList, likeComment, unlikeComment } from '@/api/comment'
-import { followUser } from '@/api/relation'
+import { followUser, unfollowUser } from '@/api/relation'
 import { useUserStore } from '@/stores/user'
 import { message } from '@/utils/message'
 import { uploadFile } from '@/api/file' // 导入文件上传API
@@ -330,8 +372,63 @@ const props = defineProps({
 
 const currNote = ref({})
 const currNoteId = ref('')
+const noteFollowBusy = ref(false)
+const editingNote = ref(false)
+const confirmNoteDeletion = ref(false)
+const noteMutationBusy = ref(false)
+const editedTitle = ref('')
+const editedContent = ref('')
+const detailReady = ref(false)
+const detailError = ref('')
+let detailRequest = 0
+const canManageNote = computed(() => detailReady.value && !!userStore.token && currNote.value.id
+  && String(userStore.profile.userId) === String(currNote.value.creatorId))
 
-const emit = defineEmits(['update:visible'])
+const startEditingNote = () => {
+  editedTitle.value = currNote.value.title || ''
+  editedContent.value = currNote.value.content || ''
+  confirmNoteDeletion.value = false
+  editingNote.value = true
+}
+
+const canonicalMediaUrl = (value) => {
+  if (!value) return value
+  const url = new URL(value, window.location.origin)
+  // 短期读取凭据不能保存为笔记的永久媒体地址。
+  if (url.searchParams.has('Signature') && url.searchParams.has('OSSAccessKeyId')) {
+    return `${url.origin}${url.pathname}`
+  }
+  return value
+}
+
+const saveEditedNote = async () => {
+  if (!canManageNote.value || noteMutationBusy.value) return
+  if (!editedTitle.value.trim()) { message.show('请填写标题'); return }
+  noteMutationBusy.value = true
+  try {
+    const note = currNote.value
+    const res = await updateNote({id: currNoteId.value, type: note.type,
+      title: editedTitle.value.trim(), content: editedContent.value,
+      imgUris: (note.imgUris || []).map(canonicalMediaUrl),
+      videoUri: canonicalMediaUrl(note.videoUri), topicId: note.topicId})
+    if (!res.success) { message.show(res.message); return }
+    window.location.reload()
+  } catch { /* 请求拦截器展示错误；保留编辑内容以便重试。 */ }
+  finally { noteMutationBusy.value = false }
+}
+
+const removeCurrentNote = async () => {
+  if (!canManageNote.value || noteMutationBusy.value) return
+  noteMutationBusy.value = true
+  try {
+    const res = await deleteNote(currNoteId.value)
+    if (!res.success) { message.show(res.message); return }
+    window.location.reload()
+  } catch { /* 删除失败时保留确认区域，不假装成功。 */ }
+  finally { noteMutationBusy.value = false }
+}
+
+const emit = defineEmits(['update:visible', 'like-change', 'collect-change'])
 
 // DOM 引用
 const modalRef = ref(null)
@@ -344,6 +441,7 @@ let animation = null
 
 // 在组件卸载前清除所有动画
 onBeforeUnmount(() => {
+  ++detailRequest
   if (animation) {
     animation.kill()
     animation = null
@@ -416,6 +514,7 @@ const handleScroll = (e) => {
 const currCommentPageNo = ref(1)
 const totalCommentPage = ref(0)
 const comments = ref([])
+const commentsUnavailable = ref(false)
 
 
 const commentTotal = ref(0)
@@ -537,54 +636,71 @@ const onCancel = () => {
 }
 
 // 监听模态框可见性变化
-watch(() => props.visible, (newVisible) => {
+watch(() => [props.visible, props.note?.id, userStore.token], ([newVisible]) => {
+  const request = ++detailRequest
+  const current = () => request === detailRequest && props.visible
+  detailError.value = ''
   if (newVisible && props.note && props.note.id) {
+    resetDetail()
     // 模态框打开时加载数据
     currNoteId.value = props.note.id
-    currNote.value = { ...props.note }
+    detailReady.value = false
+    currNote.value = { ...props.note, imgUris: Array.isArray(props.note.imgUris) && props.note.imgUris.length
+      ? props.note.imgUris : props.note.cover ? [props.note.cover] : [] }
+    isNoteLiked.value = !!props.note.liked
+    isNoteCollected.value = !!props.note.collected
+    commentsUnavailable.value = false
     
     // 加载笔记详情
     getNoteDetail(props.note.id).then(res => {
-      if (res.success) {
+      if (!current()) return
+      if (res.success && res.data) {
         currNote.value = res.data
-      }
+        detailReady.value = true
+        isNoteLiked.value = res.data.liked
+        isNoteCollected.value = res.data.collected
+      } else detailError.value = res.message || '笔记加载失败，请关闭后重试'
+    }).catch(() => {
+      if (current()) detailError.value = '笔记加载失败，请关闭后重试'
     })
     
     // 加载评论列表第一页
     getCommentList(props.note.id, 1).then(res => {
+      if (!current()) return
       if (res.success) {
         comments.value = res.data
         commentTotal.value = res.totalCount
         currCommentPageNo.value = res.pageNo
         totalCommentPage.value = res.totalPage
-        hasMoreComments.value = res.pageNo < res.totalPage
       }
-    })
-
-    isLikedAndCollectedData(props.note.id).then(res => {
-      if (res.success) {
-        isNoteLiked.value = res.data.isLiked
-        isNoteCollected.value = res.data.isCollected
-      }
+    }).catch(() => {
+      if (current()) commentsUnavailable.value = true
     })
   } else {
-    // 模态框关闭时重置数据
-    currNote.value = {}
+    // 先拒绝迟到响应；关闭动画结束后再清空可见内容，避免收起时闪回占位图。
     currNoteId.value = ''
-    comments.value = []
-    commentTotal.value = 0
-    currCommentPageNo.value = 1
-    totalCommentPage.value = 1
-    hasMoreComments.value = false
-    commentContent.value = ''
-    commentImage.value = ''
-    replyTo.value = null
-    isInputFocused.value = false
-    isScrolled.value = false
-    isNoteLiked.value = false
-    isNoteCollected.value = false
   }
 })
+
+const resetDetail = () => {
+  editingNote.value = false
+  detailReady.value = false
+  confirmNoteDeletion.value = false
+  currNote.value = {}
+  currNoteId.value = ''
+  comments.value = []
+  commentTotal.value = 0
+  currCommentPageNo.value = 1
+  totalCommentPage.value = 1
+  commentContent.value = ''
+  commentImage.value = ''
+  replyTo.value = null
+  isInputFocused.value = false
+  isScrolled.value = false
+  isNoteLiked.value = false
+  isNoteCollected.value = false
+}
+const onDetailClosed = () => { if (!props.visible) resetDetail() }
 
 // 表情选择相关
 const showEmojiPicker = ref(false)
@@ -847,33 +963,28 @@ const handleExpandReplies = (comment) => {
 
 // 添加点赞状态
 const isNoteLiked = ref(false)
+const noteLikeBusy = ref(false)
 // 处理笔记点赞、取消点赞
-const handleNoteLike = () => {
+const handleNoteLike = async () => {
   if (!isLoggedIn.value) {
     showLoginModal.value = true
     return
   }
 
-  if (!isNoteLiked.value) {
-    likeNote(currNoteId.value).then(res => {
-    if (res.success) {
-      console.log('点赞成功')
-      isNoteLiked.value = !isNoteLiked.value
-      currNote.value.likeTotal++
-      } else {
-        message.show(res.message)
-      }
-    })
-    return
-  }
-  
-  unlikeNote(currNoteId.value).then(res => {
-    if (res.success) {
-      console.log('取消点赞成功')
-      isNoteLiked.value = !isNoteLiked.value
-      currNote.value.likeTotal--
-    }
-  })
+  if (noteLikeBusy.value) return
+  noteLikeBusy.value = true
+  const accountToken = userStore.token
+  const id = currNoteId.value
+  const wasLiked = isNoteLiked.value
+  try {
+    const res = await (wasLiked ? unlikeNote : likeNote)(id)
+    if (!res.success) { message.show(res.message); return }
+    if (accountToken !== userStore.token || String(id) !== String(currNoteId.value)) return
+    isNoteLiked.value = !wasLiked
+    if (currNote.value.likeTotal != null) currNote.value.likeTotal = Math.max(0, Number(currNote.value.likeTotal) + (wasLiked ? -1 : 1))
+    emit('like-change', {liked: isNoteLiked.value, likeTotal: currNote.value.likeTotal})
+  } catch (error) { console.error('笔记点赞失败', error) }
+  finally { noteLikeBusy.value = false }
 }
 
 // 添加评论点赞处理函数
@@ -904,48 +1015,63 @@ const handleCommentLike = ({ comment, liked }) => {
 
 // 添加收藏状态
 const isNoteCollected = ref(false)
+const noteCollectBusy = ref(false)
 
 // 处理笔记收藏
-const handleNoteCollect = () => {
+const handleNoteCollect = async () => {
   if (!isLoggedIn.value) {
     showLoginModal.value = true
     return
   }
-  if (!isNoteCollected.value) {
-    collectNote(currNoteId.value).then(res => {
-      if (res.success) {
-        console.log('收藏成功')
-        isNoteCollected.value = !isNoteCollected.value
-        currNote.value.collectTotal++
-      } else {
-        message.show(res.message)
-      }
-    })
-    return
-  }
-
-  uncollectNote(currNoteId.value).then(res => {
-    if (res.success) {
-      console.log('取消收藏成功')
-      isNoteCollected.value = !isNoteCollected.value
-      currNote.value.collectTotal--
-    }
-  })
+  if (noteCollectBusy.value) return
+  noteCollectBusy.value = true
+  const accountToken = userStore.token
+  const id = currNoteId.value
+  const wasCollected = isNoteCollected.value
+  try {
+    const res = await (wasCollected ? uncollectNote : collectNote)(id)
+    if (!res.success) { message.show(res.message); return }
+    if (accountToken !== userStore.token || String(id) !== String(currNoteId.value)) return
+    isNoteCollected.value = !wasCollected
+    if (currNote.value.collectTotal != null) currNote.value.collectTotal = Math.max(0, Number(currNote.value.collectTotal) + (wasCollected ? -1 : 1))
+    emit('collect-change', {collected: isNoteCollected.value, collectTotal: currNote.value.collectTotal})
+  } catch (error) { console.error('笔记收藏失败', error) }
+  finally { noteCollectBusy.value = false }
 }
 
-const handleFollow = () => {
+const handleFollow = async () => {
   console.log('关注用户:', currNote.value.creatorId)
-  followUser(currNote.value.creatorId).then(res => {
-    if (!res.success) {
-      message.show(res.message)
-      return
-    }
-    message.show('关注成功')
-  })
+  if (!userStore.token) { showLoginModal.value = true; return }
+  if (noteFollowBusy.value || !currNote.value.followingAvailable) return
+  noteFollowBusy.value = true
+  const accountToken = userStore.token
+  const id = currNoteId.value
+  try {
+    const res = await (currNote.value.following ? unfollowUser : followUser)(currNote.value.creatorId)
+    if (!res.success) { message.show(res.message); return }
+    const detail = await getNoteDetail(currNoteId.value)
+    if (detail.success && accountToken === userStore.token && String(id) === String(currNoteId.value)) currNote.value = detail.data
+  } catch (error) { console.error('详情关注操作失败', error) }
+  finally { noteFollowBusy.value = false }
 }
 </script>
 
 <style scoped>
+.detail-carousel :deep(.carousel-viewport){width:100% !important}
+.detail-carousel :deep(img){max-width:100%;object-fit:contain}
+@media(max-width:700px){
+  .note-detail-dialog{width:calc(100vw - 32px);max-width:calc(100vw - 32px);height:90vh;flex-direction:column}
+  .note-detail-media{width:100%;height:30vh;min-height:150px;flex:0 0 auto}
+  .note-detail-media :deep(img){width:100%;height:100%;object-fit:contain}
+  .note-detail-side{width:100%;min-width:0;min-height:0;flex:1}
+  .note-detail-side>div.sticky{padding:14px 16px;flex-shrink:0}
+  .note-detail-side>.overflow-y-auto{min-height:0;overflow-wrap:anywhere}
+  .detail-footer{padding:12px;flex-shrink:0}
+  .detail-actions-row{flex-wrap:wrap}
+  .detail-actions-row .comment-entry,.detail-actions-row>.content-input{flex-basis:100%;width:100%;min-width:0}
+  .detail-actions-row .content-input{width:100%;max-width:100%}
+}
+
 .zoom-move {
   transition: transform 0.3s ease-out;
 }
@@ -964,7 +1090,7 @@ img {
 }
 
 .content-input {
-  caret-color: #ff2442;
+  caret-color: #d27c49;
   margin: 0px;
   height: 40px;  /* 固定高度 */
   background-color: rgba(0, 0, 0, 0.03);
@@ -1125,4 +1251,4 @@ input:focus::placeholder {
   display: inline-block;
   text-align: left;
 }
-</style> 
+</style>

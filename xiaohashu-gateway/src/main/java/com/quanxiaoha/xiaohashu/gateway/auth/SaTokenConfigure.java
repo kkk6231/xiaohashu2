@@ -5,8 +5,13 @@ import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.exception.NotPermissionException;
 import cn.dev33.satoken.exception.NotRoleException;
 import cn.dev33.satoken.reactor.filter.SaReactorFilter;
+import cn.dev33.satoken.reactor.context.SaReactorSyncHolder;
 import cn.dev33.satoken.router.SaRouter;
 import cn.dev33.satoken.stp.StpUtil;
+import cn.dev33.satoken.filter.SaFilterAuthStrategy;
+import cn.dev33.satoken.filter.SaFilterErrorStrategy;
+import cn.dev33.satoken.fun.SaFunction;
+import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -21,15 +26,26 @@ import org.springframework.context.annotation.Configuration;
 @Slf4j
 public class SaTokenConfigure {
 
+    /** 仅保存在当前请求内，由认证阶段写入，供下游转发使用。 */
+    public static final String AUTHENTICATED_USER_ID_ATTRIBUTE =
+            SaTokenConfigure.class.getName() + ".authenticatedUserId";
+
     private static final String[] PUBLIC_PATHS = {
             "/auth/login",
             "/auth/verification/code/send",
+            "/note/channel/list",
+            "/note/discover/note/list",
+            "/note/profile/note/list",
             "/note/note/detail",
+            "/user/user/profile",
+            "/relation/relation/count",
+            "/count/user/batch",
             "/comment/comment/list",
             "/comment/comment/child/list"
     };
 
     private static final String[] INTERNAL_PATHS = {
+            "/oss/file/internal/**",
             "/user/user/register",
             "/user/user/findByPhone",
             "/user/user/password/update",
@@ -45,11 +61,26 @@ public class SaTokenConfigure {
     public SaReactorFilter getSaReactorFilter() {
         return new SaReactorFilter()
                 .addInclude("/**")
-                .setAuth(obj -> {
-                    log.info("==================> SaReactorFilter, Path: {}", SaHolder.getRequest().getRequestPath());
-                    checkAuthentication();
+                .setAuth(new SaFilterAuthStrategy() {
+                    @Override
+                    public void run(Object authenticationContext) {
+                        log.info("==================> SaReactorFilter, Path: {}", SaHolder.getRequest().getRequestPath());
+                        checkAuthentication();
+                        // 在认证上下文中保存用户 ID，供后续转发过滤器读取。
+                        Map<String, Object> requestAttributes = SaReactorSyncHolder.getContext().getAttributes();
+                        requestAttributes.remove(AUTHENTICATED_USER_ID_ATTRIBUTE);
+                        if (StpUtil.isLogin()) {
+                            Long loginUserId = StpUtil.getLoginIdAsLong();
+                            requestAttributes.put(AUTHENTICATED_USER_ID_ATTRIBUTE, loginUserId);
+                        }
+                    }
                 })
-                .setError(this::handleAuthException);
+                .setError(new SaFilterErrorStrategy() {
+                    @Override
+                    public Object run(Throwable authenticationException) {
+                        return handleAuthException(authenticationException);
+                    }
+                });
     }
 
     /**
@@ -58,7 +89,12 @@ public class SaTokenConfigure {
     private void checkAuthentication() {
         SaRouter.match("/**")
                 .notMatch(PUBLIC_PATHS)
-                .check(request -> StpUtil.checkLogin());
+                .check(new SaFunction() {
+                    @Override
+                    public void run() {
+                        StpUtil.checkLogin();
+                    }
+                });
 
         checkInternalPath();
         checkBusinessPermission();
@@ -97,7 +133,12 @@ public class SaTokenConfigure {
      */
     private void checkPermission(String permission, String... paths) {
         for (String path : paths) {
-            SaRouter.match(path, request -> StpUtil.checkPermission(permission));
+            SaRouter.match(path).check(new SaFunction() {
+                @Override
+                public void run() {
+                    StpUtil.checkPermission(permission);
+                }
+            });
         }
     }
 

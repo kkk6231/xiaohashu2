@@ -6,7 +6,9 @@
         <!-- 头像 -->
         <div class="flex-shrink-0">
           <img 
-            :src="user.avatar" 
+            :src="user.avatar || defaultAvatar"
+            alt="用户头像"
+            @error="useDefaultAvatar"
             class="avatar"
           />
         </div>
@@ -15,17 +17,17 @@
         <div class="user-info">
           <h3 class="nickname">{{ user.nickname }}</h3>
           <div v-if="type === 'user'" class="mt-[6px]">
-            <span>小红书号：{{ user.xiaohashuId }}</span>
+            <span>社区号：{{ user.xiaohashuId }}</span>
           </div>
-          <div v-if="type === 'user' || type === 'fans'" class="mt-[6px] flex items-center">
-            <span>粉丝・{{ user.fansTotal || 0 }}
-              <span class="divider"></span>
+          <div v-if="(type === 'user' || type === 'fans') && (user.fansTotal != null || user.noteTotal != null)" class="mt-[6px] flex items-center">
+            <span v-if="user.fansTotal != null">粉丝・{{ user.fansTotal }}
+              <span v-if="user.noteTotal != null" class="divider"></span>
             </span>
-            <span>笔记・{{ user.noteTotal || 0 }}</span>
+            <span v-if="user.noteTotal != null">笔记・{{ user.noteTotal }}</span>
           </div>
 
-          <div v-if="type === 'following'" class="mt-[6px] flex items-center">
-            <span>{{ user.introduction || '此用户还未填写简介' }}
+          <div v-if="type === 'following' || (type === 'fans' && user.fansTotal == null && user.noteTotal == null)" class="mt-[6px] flex items-center">
+            <span>{{ user.introduction || (type === 'fans' ? '查看个人主页' : '此用户还未填写简介') }}
             </span>
           </div>
 
@@ -35,6 +37,8 @@
     
     <!-- 右侧关注按钮 - 根据关注状态显示不同样式 -->
     <button 
+      v-if="showFollow"
+      :disabled="followDisabled"
       :class="[
         'follow-button', 
         user.isLiked ? 'followed' : ''
@@ -49,8 +53,15 @@
 <script setup>
 import { defineProps, defineEmits } from 'vue'
 import { useUserStore } from '@/stores/user'
+import defaultAvatar from '@/assets/avatar.png'
+
+const useDefaultAvatar = event => {
+  if (event.target.getAttribute('src') !== defaultAvatar) event.target.src = defaultAvatar
+}
 
 const props = defineProps({
+  showFollow: { type: Boolean, default: true },
+  followDisabled: { type: Boolean, default: false },
   type: {
     type: String,
     required: true,
@@ -72,7 +83,7 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['follow'])
+const emit = defineEmits(['follow', 'login-required'])
 const userStore = useUserStore()
 
 // 处理关注按钮点击
@@ -162,7 +173,7 @@ const handleFollow = () => {
     padding: 0;
     border-radius: 100px;
     font-weight: 500;
-    background-color: #ff2e4d;
+    background-color: #d27c49;
     color: #fff;
     font-size: 16px;
     font-weight: 600;
@@ -171,4 +182,4 @@ const handleFollow = () => {
     height: 40px;
     width: 96px;
 }
-</style> 
+</style>

@@ -451,8 +451,13 @@ public class NoteServiceImpl implements NoteService {
 
         // 更新笔记元数据表 t_note
         String content = updateNoteReqVO.getContent();
+        String contentUuid = selectNoteDO.getContentUuid();
+        if (StringUtils.isNotBlank(content) && StringUtils.isBlank(contentUuid)) {
+            contentUuid = UUID.randomUUID().toString();
+        }
         NoteDO noteDO = NoteDO.builder()
                 .id(noteId)
+                .contentUuid(contentUuid)
                 .isContentEmpty(StringUtils.isBlank(content))
                 .imgUris(imgUris)
                 .title(updateNoteReqVO.getTitle())
@@ -466,15 +471,16 @@ public class NoteServiceImpl implements NoteService {
         noteDOMapper.updateByPrimaryKey(noteDO);
 
         // 笔记内容更新
-        // 查询此篇笔记内容对应的 UUID
-        NoteDO noteDO1 = noteDOMapper.selectByPrimaryKey(noteId);
-        String contentUuid = noteDO1.getContentUuid();
-
         // 笔记内容是否更新成功
         boolean isUpdateContentSuccess = false;
         if (StringUtils.isBlank(content)) {
             // 若笔记内容为空，则删除 K-V 存储
-            isUpdateContentSuccess = keyValueRpcService.deleteNoteContent(contentUuid);
+            if (StringUtils.isBlank(contentUuid)) {
+                // 从未保存过正文，不需要调用 KV 删除接口。
+                isUpdateContentSuccess = true;
+            } else {
+                isUpdateContentSuccess = keyValueRpcService.deleteNoteContent(contentUuid);
+            }
         } else {
             // 调用 K-V 更新短文本
             isUpdateContentSuccess = keyValueRpcService.saveNoteContent(contentUuid, content);
@@ -487,6 +493,7 @@ public class NoteServiceImpl implements NoteService {
 
         // 与笔记更新同事务登记；提交后由投递器删除 Redis 并广播清理本地缓存。
         noteCountEventService.appendCacheInvalidation(noteId);
+        invalidateDetailAfterCommit(noteId);
 
         return Response.success();
     }
@@ -499,6 +506,24 @@ public class NoteServiceImpl implements NoteService {
      */
     public void deleteNoteLocalCache(Long noteId) {
         detailCacheFence(noteId).invalidate(noteId);
+    }
+
+    /** 提交后尽快清理本机和共享详情；失败仍由同事务 Outbox 重试。 */
+    private void invalidateDetailAfterCommit(Long noteId) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) return;
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() {
+                        detailCacheFence(noteId).invalidate(noteId);
+                        try {
+                            redisTemplate.execute(RedisScript.of("return redis.call('DEL', KEYS[1], KEYS[2])", Long.class),
+                                    List.of(RedisKeyConstants.buildNoteDetailKey(noteId),
+                                            RedisKeyConstants.buildNoteDetailRefillKey(noteId)));
+                        } catch (Exception exception) {
+                            log.warn("提交后详情失效失败，保留 Outbox 重试，noteId: {}", noteId, exception);
+                        }
+                    }
+                });
     }
 
     /**
@@ -515,7 +540,7 @@ public class NoteServiceImpl implements NoteService {
         // 笔记 ID
         Long noteId = deleteNoteReqVO.getId();
 
-        NoteDO selectNoteDO = noteInteractionMapper.findNote(noteId);
+        NoteDO selectNoteDO = noteInteractionMapper.findNoteForUpdate(noteId);
 
         // 判断笔记是否存在
         if (Objects.isNull(selectNoteDO)) {
@@ -538,7 +563,7 @@ public class NoteServiceImpl implements NoteService {
             // 可能已被另一请求删除，或者状态被其他操作改变；均不再生成删除事件。
             return Response.success();
         }
-        // 互动不锁笔记，删除快照允许遗漏并发提交的互动，接受作者汇总计数偏差。
+        // 先提交的互动进入删除快照；删除后到达的互动由事实消费者可靠补偿作者计数。
         if (Objects.equals(selectNoteDO.getStatus(), NoteStatusEnum.NORMAL.getCode())) {
             noteCountEventService.append(selectNoteDO, "NOTE_DELETED",
                     noteInteractionMapper.countLikes(noteId), noteInteractionMapper.countCollections(noteId));
@@ -546,6 +571,7 @@ public class NoteServiceImpl implements NoteService {
 
         // 与删除事实同事务记录；投递器仅能看到已提交的任务，失败会自动重试。
         noteCountEventService.appendCacheInvalidation(noteId);
+        invalidateDetailAfterCommit(noteId);
 
         return Response.success();
     }
@@ -558,6 +584,7 @@ public class NoteServiceImpl implements NoteService {
      * @param updateNoteVisibleOnlyMeReqVO 笔记 ID
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Response<?> visibleOnlyMe(UpdateNoteVisibleOnlyMeReqVO updateNoteVisibleOnlyMeReqVO) {
         // 笔记 ID
         Long noteId = updateNoteVisibleOnlyMeReqVO.getId();
@@ -590,13 +617,9 @@ public class NoteServiceImpl implements NoteService {
             throw new BizException(ResponseCodeEnum.NOTE_CANT_VISIBLE_ONLY_ME);
         }
 
-        // 删除 Redis 缓存
-        String noteDetailRedisKey = RedisKeyConstants.buildNoteDetailKey(noteId);
-        redisTemplate.delete(noteDetailRedisKey);
-
-        // 同步发送广播模式 MQ，将所有实例中的本地缓存都删除掉
-        rocketMQTemplate.syncSend(MQConstants.TOPIC_DELETE_NOTE_LOCAL_CACHE, noteId);
-        log.info("====> MQ：删除笔记本地缓存发送成功...");
+        // 与可见性修改同事务登记，提交后可靠失效 Redis 和各实例本地缓存。
+        noteCountEventService.appendCacheInvalidation(noteId);
+        invalidateDetailAfterCommit(noteId);
 
         return Response.success();
     }
@@ -706,19 +729,29 @@ public class NoteServiceImpl implements NoteService {
      */
     private void checkNoteVisibleFromVO(Long userId, FindNoteDetailRspVO findNoteDetailRspVO) {
         if (Objects.nonNull(findNoteDetailRspVO)) {
-            Integer visible = findNoteDetailRspVO.getVisible();
-            checkNoteVisible(visible, userId, findNoteDetailRspVO.getCreatorId());
+            // 缓存失效任务执行前，也必须使用数据库中的最新状态判断访问权限。
+            NoteDO currentNoteDO = noteDOMapper.selectByPrimaryKey(findNoteDetailRspVO.getId());
+            // 这里只同步可见性，不增加笔记存在性或状态校验。
+            if (currentNoteDO != null) {
+                findNoteDetailRspVO.setVisible(currentNoteDO.getVisible());
+            }
+            checkNoteVisible(findNoteDetailRspVO.getVisible(), userId, findNoteDetailRspVO.getCreatorId());
         }
     }
 
 
-    /** 缓存命中时复用正文和作者资料，仅并发补充计数与当前用户的关注状态。 */
+    /** 缓存命中时复用正文；作者资料与计数、关注状态按当前数据补充。 */
     private FindNoteDetailRspVO fillDetailStatus(FindNoteDetailRspVO detail, Long userId) {
         if (detail == null) {
             throw new BizException(ResponseCodeEnum.NOTE_NOT_FOUND);
         }
         CompletableFuture<NoteCountDTO> countFuture = queryNoteCountAsync(detail.getId());
         CompletableFuture<Boolean> followingFuture = queryFollowingAsync(userId, detail.getCreatorId());
+        CompletableFuture<FindUserByIdRspDTO> authorFuture = queryAuthorAsync(detail.getCreatorId());
+        FindUserByIdRspDTO author = getRequiredDetailResult(
+                authorFuture, ResponseCodeEnum.NOTE_AUTHOR_LOAD_FAIL, "作者服务");
+        detail.setCreatorName(author.getNickName());
+        detail.setAvatar(author.getAvatar());
         fillDetailStatus(detail, userId, countFuture, followingFuture);
         return detail;
     }
@@ -733,8 +766,8 @@ public class NoteServiceImpl implements NoteService {
         Boolean following = getOptionalDetailResult(followingFuture, "用户关系服务");
         detail.setFollowing(following);
         detail.setFollowingAvailable(following != null);
-        detail.setLiked(userId != null && noteLikeDOMapper.selectCountByUserIdAndNoteId(userId, detail.getId()) > 0);
-        detail.setCollected(userId != null && noteCollectionDOMapper.selectCountByUserIdAndNoteId(userId, detail.getId()) > 0);
+        detail.setLiked(userId != null && noteInteractionPublisher.isActive(userId, detail.getId(), true));
+        detail.setCollected(userId != null && noteInteractionPublisher.isActive(userId, detail.getId(), false));
     }
 
     /**

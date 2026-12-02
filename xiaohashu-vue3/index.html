@@ -1,13 +1,23 @@
 <!DOCTYPE html>
-<html lang="">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8">
-    <link rel="icon" href="/favicon.ico">
+    <link rel="icon" type="image/svg+xml" href="/orange-community.svg">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>小哈书</title>
+    <meta name="theme-color" content="#f6f4f0">
+    <title>桔子社区</title>
   </head>
-  <body>
-    <div id="app"></div>
+  <body class="community-theme" style="margin:0">
+    <div id="app">
+      <!-- 随 HTML 直接显示；Vue 挂载时替换，无额外脚本或人为等待。 -->
+      <div role="status" aria-live="polite" style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f6f4f0;font-family:'Microsoft YaHei','PingFang SC',sans-serif;color:#747a6c">
+        <div style="text-align:center">
+          <div style="display:flex;align-items:center;justify-content:center;gap:10px;font-size:23px;font-weight:700;color:#303933"><span style="display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;background:#dc713d;color:#fff">◔</span>桔子社区</div>
+          <p style="margin-top:16px;font-size:14px">正在加载页面…</p>
+          <noscript>请启用 JavaScript 后刷新页面。</noscript>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

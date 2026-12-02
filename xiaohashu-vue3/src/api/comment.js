@@ -5,7 +5,7 @@ const API_PREFIX = '/comment/comment'
 
 // 获取笔记一级评论分页数据
 export function getCommentList(noteId, pageNo) {
-    return axios.post(`${API_PREFIX}/list`, {noteId, pageNo})
+    return axios.post(`${API_PREFIX}/list`, {noteId, pageNo}, {silent: true})
 }
 
 // 发布评论

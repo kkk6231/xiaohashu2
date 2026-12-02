@@ -42,10 +42,6 @@
             <!-- 名字和关注按钮 -->
             <div class="flex items-center justify-between">
               <span class="font-bold text-[16px] text-[#333] truncate">{{ user.name }}</span>
-              <button class="bg-[#ff2442] text-white h-[32px] w-[80px] px-[24px] 
-              text-sm rounded-full hover:opacity-90 cursor-pointer">
-                关注
-              </button>
             </div>
           </div>
         </div>
@@ -78,7 +74,7 @@
           >
             <img 
               :src="note.cover" 
-              class="w-full h-full object-cover hover:opacity-90 transition-opacity cursor-pointer"
+              class="w-full h-full object-cover hover:opacity-90 transition-opacity"
               alt="note cover"
             />
           </div>

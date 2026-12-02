@@ -21,6 +21,7 @@ import java.util.List;
 @Builder
 public class FindNoteDetailRspVO {
 
+    @com.fasterxml.jackson.databind.annotation.JsonSerialize(using = com.fasterxml.jackson.databind.ser.std.ToStringSerializer.class)
     private Long id;
     private Long likeTotal;
     private Long collectTotal;
