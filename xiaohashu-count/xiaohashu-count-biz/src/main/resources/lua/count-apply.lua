@@ -1,3 +1,7 @@
+-- KEYS：1 目标计数 Hash，2 已初始化标记，3 目标在事件日期分片内的去重 Set。
+-- ARGV：1 事件 JSON 数组（每项含 id 和 deltas），2 去重 Set 的 TTL（秒）。
+-- 返回本次新处理的事件数；全为重复事件时返回 0，非法类型或数值返回 Redis 错误。
+-- 脚本出错不会自动撤销已经执行的 Redis 写入，因此先完成校验，再统一写入。
 -- 先完成类型、字段和数值检查，再写入计数和事件记录。
 local dataType = redis.call('TYPE', KEYS[1]).ok
 local initializedType = redis.call('TYPE', KEYS[2]).ok
@@ -14,6 +18,7 @@ if not retentionSeconds or retentionSeconds <= 0 or retentionSeconds ~= math.flo
     return redis.error_reply('invalid seen retention')
 end
 local ids, batchSeen, values = {}, {}, {}
+-- Lua number 的安全整数上限，防止浮点舍入造成计数错误。
 local limit = 9007199254740991
 for _, event in ipairs(events) do
     if not batchSeen[event.id]
@@ -37,6 +42,7 @@ for _, event in ipairs(events) do
     end
 end
 if #ids == 0 then return 0 end
+-- 保留内部负数，以便乱序到达的相反增量抵消；展示时的非负处理由读路径负责。
 for field, value in pairs(values) do
     redis.call('HSET', KEYS[1], field, string.format('%.0f', value))
 end

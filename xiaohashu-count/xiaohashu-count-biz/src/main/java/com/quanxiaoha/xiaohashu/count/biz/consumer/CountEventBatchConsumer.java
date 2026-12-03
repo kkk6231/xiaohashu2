@@ -7,6 +7,7 @@ import com.quanxiaoha.xiaohashu.count.biz.service.CountService;
 import com.quanxiaoha.xiaohashu.count.biz.util.CountSeenBucketUtils;
 import com.quanxiaoha.xiaohashu.user.relation.api.event.RelationEvent;
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
+import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.client.consumer.listener.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.*;
@@ -51,7 +52,8 @@ public class CountEventBatchConsumer {
         consumer.registerMessageListener((MessageListenerConcurrently) (messages, context) -> {
             try {
                 List<CountChangeDTO> changes = new ArrayList<>();
-                for (var message : messages) {
+                // 先解析整批消息，再应用计数变更；解析失败仍由原异常分支请求整批重投。
+                for (MessageExt message : messages) {
                     if (relationEvent) {
                         changes.addAll(relationChanges(mapper.readValue(message.getBody(), RelationEvent.class)));
                     } else {
@@ -73,11 +75,12 @@ public class CountEventBatchConsumer {
     public static List<CountChangeDTO> relationChanges(RelationEvent event) {
         event.validate();
         long delta = event.getType() == 1 ? 1 : -1;
-        String key = "relation:" + event.getEventId();
+        // 同一事件分别影响两个用户，计数服务在各自目标内独立去重。
+        String eventKey = "relation:" + event.getEventId();
         String seenBucket = CountSeenBucketUtils.from(event.getUpdateTime());
-        return List.of(new CountChangeDTO(key, seenBucket, "user", event.getFromUserId(),
+        return List.of(new CountChangeDTO(eventKey, seenBucket, "user", event.getFromUserId(),
                         Map.of("followingTotal", delta)),
-                new CountChangeDTO(key, seenBucket, "user", event.getToUserId(), Map.of("fansTotal", delta)));
+                new CountChangeDTO(eventKey, seenBucket, "user", event.getToUserId(), Map.of("fansTotal", delta)));
     }
 
     /** 删除作品按删除事务保存的互动快照扣减作者总数，重试时不重新查询快照。 */

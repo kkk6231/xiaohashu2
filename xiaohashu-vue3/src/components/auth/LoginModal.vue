@@ -137,6 +137,19 @@ const showTermsConfirm = ref(false)
 // 倒计时
 const countdown = ref(0)
 let timer = null
+const resetForm = () => {
+  phone.value = ''
+  formattedPhone.value = ''
+  code.value = ''
+  agreeTerms.value = false
+  showTermsConfirm.value = false
+  countdown.value = 0
+  if (timer) clearInterval(timer)
+  timer = null
+}
+
+watch(() => props.visible, () => resetForm())
+
 watch(phone, () => {
   code.value = ''
   countdown.value = 0
@@ -166,9 +179,11 @@ const buttonClass = computed(() => {
 // 获取验证码
 const getCode = () => {
   if (!isPhoneValid.value || countdown.value > 0) return
+  const requestedPhone = phone.value
   
   // 调用获取验证码接口
-  getVerificationCode(phone.value).then(res => {
+  getVerificationCode(requestedPhone).then(res => {
+    if (!props.visible || phone.value !== requestedPhone) return
     if (!res.success) {
       message.show(res.message)
       return
@@ -177,7 +192,7 @@ const getCode = () => {
     message.show('验证码已发送')
     
     // 开始倒计时
-    countdown.value = 180 // 3分钟
+    countdown.value = 60
     timer = setInterval(() => {
       countdown.value--
       if (countdown.value <= 0) {

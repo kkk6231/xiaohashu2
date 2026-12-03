@@ -51,10 +51,11 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         // 构建验证码 redis key
         String key = RedisKeyConstants.buildVerificationCodeKey(phone);
 
-        // 判断是否已发送验证码
-        boolean isSent = redisTemplate.hasKey(key);
-        if (isSent) {
-            // 若之前发送的验证码未过期，则提示发送频繁
+        // 重发间隔独立于验证码有效期，同一手机号每 60 秒允许发送一次。
+        String cooldownKey = key + ":send-cooldown";
+        boolean allowed = Boolean.TRUE.equals(redisTemplate.opsForValue()
+                .setIfAbsent(cooldownKey, "1", 60, TimeUnit.SECONDS));
+        if (!allowed) {
             throw new BizException(ResponseCodeEnum.VERIFICATION_CODE_SEND_FREQUENTLY);
         }
 

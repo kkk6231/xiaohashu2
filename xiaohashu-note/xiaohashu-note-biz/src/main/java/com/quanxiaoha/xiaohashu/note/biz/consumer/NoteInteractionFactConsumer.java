@@ -9,6 +9,10 @@ import org.apache.rocketmq.spring.core.RocketMQPushConsumerLifecycleListener;
 import com.quanxiaoha.xiaohashu.count.api.event.NoteInteractionEvent;
 import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteLikeDO;
 import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteCollectionDO;
+import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteDO;
+import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionMapper;
+import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionFactSeenMapper;
+import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteCountEventService;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteLikeDOMapper;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteCollectionDOMapper;
 import jakarta.annotation.Resource;
@@ -16,7 +20,10 @@ import org.apache.rocketmq.spring.annotation.ConsumeMode;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 /** 将互动事件顺序落到事实表，数据库唯一索引防止重复记录。 */
 @Component
@@ -30,9 +37,12 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
     private NoteLikeDOMapper likeMapper;
     @Resource
     private NoteCollectionDOMapper collectionMapper;
-    @Resource private com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionMapper noteMapper;
-    @Resource private com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionFactSeenMapper seenMapper;
-    @Resource private com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteCountEventService countEvents;
+    @Resource
+    private NoteInteractionMapper noteMapper;
+    @Resource
+    private NoteInteractionFactSeenMapper seenMapper;
+    @Resource
+    private NoteCountEventService countEvents;
 
     /** 新消费组从最早可用位置读取；已有消费位点不受影响。 */
     @Override
@@ -42,7 +52,7 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
 
     /** 永久非法消息记录日志并跳过；数据库异常交给 MQ 重试。 */
     @Override
-    @org.springframework.transaction.annotation.Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class)
     public void onMessage(String body) {
         NoteInteractionEvent event;
         try {
@@ -55,12 +65,15 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
             log.error("互动消息格式或参数无效，跳过此消息：{}", exception.getMessage());
             return;
         }
-        if (seenMapper.claim(event.getEventId(), event.getNoteId()) == 0) return;
-        var note = noteMapper.findNoteForUpdate(event.getNoteId());
-        if (note == null || !java.util.Objects.equals(note.getCreatorId(), event.getAuthorId())) {
+        // 去重记录与事实写入在同一事务中提交，落库失败时一起回滚，允许消息重试。
+        if (seenMapper.claim(event.getEventId(), event.getNoteId()) == 0) {
+            return;
+        }
+        NoteDO note = noteMapper.findNoteForUpdate(event.getNoteId());
+        if (note == null || !Objects.equals(note.getCreatorId(), event.getAuthorId())) {
             throw new IllegalStateException("互动事件的笔记或作者不匹配");
         }
-        if (java.util.Objects.equals(note.getStatus(), 2)) {
+        if (Objects.equals(note.getStatus(), 2)) {
             // 原互动计数与补偿都是可交换增量；同事务 Outbox 保证重试不丢、不重复。
             long compensation = event.getTargetState() ? -1L : 1L;
             boolean like = "LIKE".equals(event.getActionType());
@@ -76,17 +89,31 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
 
     /** 写入或取消点赞。 */
     private void saveLike(NoteInteractionEvent event) {
-        NoteLikeDO row = NoteLikeDO.builder().userId(event.getUserId()).noteId(event.getNoteId())
-                .status(event.getTargetState() ? 1 : 2).createTime(LocalDateTime.now()).build();
-        if (event.getTargetState()) likeMapper.insertOrUpdate(row);
-        else likeMapper.update2UnlikeByUserIdAndNoteId(row);
+        NoteLikeDO row = NoteLikeDO.builder()
+                .userId(event.getUserId())
+                .noteId(event.getNoteId())
+                .status(event.getTargetState() ? 1 : 2)
+                .createTime(LocalDateTime.now())
+                .build();
+        if (event.getTargetState()) {
+            likeMapper.insertOrUpdate(row);
+        } else {
+            likeMapper.update2UnlikeByUserIdAndNoteId(row);
+        }
     }
 
     /** 写入或取消收藏。 */
     private void saveCollection(NoteInteractionEvent event) {
-        NoteCollectionDO row = NoteCollectionDO.builder().userId(event.getUserId()).noteId(event.getNoteId())
-                .status(event.getTargetState() ? 1 : 2).createTime(LocalDateTime.now()).build();
-        if (event.getTargetState()) collectionMapper.insertOrUpdate(row);
-        else collectionMapper.update2UnCollectByUserIdAndNoteId(row);
+        NoteCollectionDO row = NoteCollectionDO.builder()
+                .userId(event.getUserId())
+                .noteId(event.getNoteId())
+                .status(event.getTargetState() ? 1 : 2)
+                .createTime(LocalDateTime.now())
+                .build();
+        if (event.getTargetState()) {
+            collectionMapper.insertOrUpdate(row);
+        } else {
+            collectionMapper.update2UnCollectByUserIdAndNoteId(row);
+        }
     }
 }

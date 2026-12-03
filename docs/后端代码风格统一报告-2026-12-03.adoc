@@ -1,0 +1,137 @@
+= 桔子社区后端代码风格统一与回归测试报告
+
+== 范围和基准
+
+本次只调整后端代码表达、局部变量命名、注释和排版，不增删业务方法，不改变调用关系。
+起始提交为 `a9be3e0`；原始参考为 `3312bde`（initial import）。
+Git 无法证明某段代码由 AI 编写，因此这里只把原始导入之后的相关新增或改动视为候选，不能确认或已经清晰的保持原样。
+
+开始时已有 `VerificationCodeServiceImpl.java` 和前端 `LoginModal.vue` 的未提交修改，以及若干未跟踪目录；均不纳入本次修改。
+不修改前端、配置、依赖、SQL、Redis 命令或 MQ 协议。
+
+== 原作者实际风格
+
+参考原始 `NoteController`、`NoteServiceImpl`、`CountNoteCommentConsumer` 和 `NoteDOMapper`：
+
+* Controller 直接委托 Service，使用中文操作描述，不额外包装调用层。
+* Service 采用显式局部类型、业务语义名称、从上到下的条件校验和业务处理。
+* `@Resource` 与字段分别占行，DTO/DO 使用 Builder 并逐字段换行。
+* 分支通常保留大括号，较长调用按参数或链式步骤换行。
+* 中文注释说明当前业务步骤、RPC、缓存键及异常原因；日志沿用现有文案和占位符。
+* 原项目也使用 Stream 分组、Lambda、方法引用与 CompletableFuture，不能把这些特性本身判为风格问题。
+
+本次没有统一所有命名或格式，仅整理明确影响阅读的局部写法。
+
+== 文件清单
+
+以下路径相对仓库根目录。
+
+. `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/consumer/NoteInteractionFactConsumer.java`：显式导入和类型，注入分行，Builder 换行，条件分支补大括号，说明事务去重。
+. `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/service/impl/NoteOutboxPublisher.java`：显式事件、发送结果类型和 continue 分支大括号，说明领取 token。
+. `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/service/impl/NoteInteractionPublisher.java`：仅解释列表版本、pending 及并发重读。
+. `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/service/impl/NoteServiceImpl.java`：仅纠正详情注释，把 MySQL 明确为事实源，说明二级缓存和并行查询。
+. 笔记模块 `src/main/resources/lua/interaction-zset-add.lua`、`interaction-zset-remove.lua`、`interaction-cache-invalidate.lua`：仅补 KEYS、ARGV、返回值及竞争处理说明。
+
+. `xiaohashu-user-relation/xiaohashu-user-relation-biz/src/main/java/com/quanxiaoha/xiaohashu/user/relation/biz/service/impl/RelationListCache.java`：将局部关系集合、循环元素分别命名为 `relationDOList`、`relationDO`，与原作者 DO 命名方式对齐；补列表锁归属说明。
+. `xiaohashu-count/xiaohashu-count-biz/src/main/java/com/quanxiaoha/xiaohashu/count/biz/consumer/CountEventBatchConsumer.java`：消息循环显式类型，`key` 改为 `eventKey`，补批消费和目标级去重说明。
+. 计数模块 `src/main/resources/lua/count-apply.lua`、`count-read.lua`：仅补参数、返回值、先校验后写入、安全整数和内部负数的说明。
+
+合计 11 个现有文件（6 个 Java、5 个 Lua），另新增本报告。不修改测试代码、断言或预期。
+
+== 典型前后对比
+
+互动事实消费者原写法：
+
+[source,java]
+----
+if (seenMapper.claim(event.getEventId(), event.getNoteId()) == 0) return;
+var note = noteMapper.findNoteForUpdate(event.getNoteId());
+----
+
+调整后：
+
+[source,java]
+----
+// 去重记录与事实写入在同一事务中提交，落库失败时一起回滚，允许消息重试。
+if (seenMapper.claim(event.getEventId(), event.getNoteId()) == 0) {
+    return;
+}
+NoteDO note = noteMapper.findNoteForUpdate(event.getNoteId());
+----
+
+调用次数、顺序、提前返回及事务注解保持一致。
+`saveLike`、`saveCollection` 仍是原来的方法，Builder 调用顺序没有调整。
+
+计数消息原写法为 `for (var message : messages)`，现写法为 `for (MessageExt message : messages)`。
+关系事件中的 `String key` 改为 `String eventKey`，值仍为原来的 `"relation:" + event.getEventId()`。
+集合类型、顺序、可变性和构造时机均保持不变。
+
+== 保持原样的部分
+
+* `submitDetailQuery`、必须结果与降级结果处理：线程上下文、CallerRunsPolicy、超时和异常边界敏感，保留原调用及泛型辅助方法。
+* `NoteInteractionPublisher` 的脚本选择表达式、异常分类与短路重试条件：保持求值顺序、`++attempts` 的短路行为及回滚分支。
+* `RelationCommandService`、`RelationOutboxPublisher`：事务、领取、发送、失败处理方法及调用关系全部保留。
+* `CountServiceImpl`：校验、分组、事件身份保留、Lua 调用及 pipeline 读取结构保持原样。
+* 网关身份 Header 处理、认证权限管理：现有写法清晰，未为增加覆盖范围而改写；验证码用户改动不触碰。
+* Leaf、生成代码和原作者清晰代码不主动修改。
+
+== 验证方法与边界
+
+修改前命令：
+
+[source,shell]
+----
+mvn -B -o test '-Dtest=*Test' '-Dsurefire.failIfNoSpecifiedTests=false' '-DfailIfNoTests=false'
+----
+
+该命令完成 35 个 Maven 模块的编译与选定测试，结果 BUILD SUCCESS。
+笔记 64 项无失败；关系 16 项无失败；计数 19 项，其中 10 项因独立 Redis 未配置而跳过。
+`RelationFlowTest` 因缺少独立 MySQL 配置在 BeforeAll 阶段中止，Surefire 显示 0 项，不能视为集成验证成功。
+
+选定规则没有运行依赖完整服务环境的 `*Tests`：认证 Druid/Redis/线程池、用户 Druid、KV Cassandra、笔记 RocketMQ、关系与计数 MQ 测试。
+未启动真实业务接口端到端回归，不把 Mock/H2 测试等同于真实 MySQL、Redis、RocketMQ 全链路验证。
+
+单独 `-pl :xiaohashu-note-biz` 首次验证未能解析本机缺少的内部 SNAPSHOT，随后改用 `-am` 构建上游模块；不因此修改配置或依赖。
+
+模块验证命令使用 `-pl :模块名 -am test` 和相同测试选择参数，随后再执行一次与基准相同的全 reactor 命令。
+五个 Lua 脚本剔除整行注释和空行后的内容与 HEAD 完全一致，命令、参数和返回表达式均无变化。
+笔记模块 64 项和关系模块 16 项回归已通过；计数模块 19 项，10 项因缺少独立 Redis 跳过，其余通过。
+笔记并发互动测试在未配置 `NOTE_TEST_REDIS_PORT` 时走 Mock 模拟分支，通过不等于真实 Redis 并发验证。
+
+涉及执行代码表达调整的四个类（`NoteInteractionFactConsumer`、`NoteOutboxPublisher`、`RelationListCache`、`CountEventBatchConsumer`）在修改前后的 `javap -p -c` 输出完全一致。
+该检查覆盖全部方法签名与反汇编指令，排除调试行号和局部变量表；另两个 Java 文件只有注释变更。
+这为本次有限修改的行为一致提供额外证据，但不能代替未执行的真实中间件集成测试。
+
+原有验证码服务与前端登录弹窗的 SHA-256 均与操作前一致，确认没有覆盖用户修改。
+`git diff --check` 已通过，未修改配置、SQL、依赖、前端及测试代码。
+最终执行与基准相同的全 reactor 命令，35 个模块全部编译成功，结果 BUILD SUCCESS（3 分 28 秒）。
+修改前基准用时 4 分 22 秒；运行时长受到缓存和机器负载影响，不作为性能改善结论。
+
+[options="header"]
+|===
+|模块 |修改前用例数 |修改后用例数 |失败/错误 |跳过
+|Gateway |6 |6 |0/0 |0
+|Auth |5 |5 |0/0 |0
+|User |6 |6 |0/0 |0
+|Note |64 |64 |0/0 |0
+|User Relation |16 |16 |0/0 |0
+|Count |19 |19 |0/0 |10
+|===
+
+Surefire 共报告 116 项：106 项通过、10 项跳过。关系 `BeforeAll` 中止的环境测试不计入 116 项。
+修改前后的选定测试结果一致；最终编译产物的四类反汇编输出也再次与基准逐字比较一致。
+
+本次复用了详情并行查询与异常降级、缓存失效、编辑与删除、互动消费和 H2 Mapper、Outbox、关系列表及计数契约等现有测试。
+尚未验证真实服务上的发布、登录、跨服务身份透传、Redis 并发操作、MySQL 关系事务、RocketMQ 投递/消费/故障重试及其端到端组合；Mock 和 H2 验证不能替代这些场景。
+
+本地验证记录保留在 `tmp/style-baseline.log`、`style-note-after.log`、`style-relation-after.log`、`style-count-after.log`、`style-final.log`。
+字节码对照为 `tmp/style-bytecode-before.txt` 和 `style-bytecode-final.txt`。这些是本地审计输出，不作为业务配置。
+
+== 行为和结构结论
+
+本次没有业务行为、方法结构或技术方案变更；没有增删方法、类或组件，没有调整调用关系和执行顺序。
+异常传播、事务回滚、线程池、异步任务、Redis 结构、MQ 协议及 SQL 均维持原状。
+没有修改或弱化现有测试，也没有为测试引入业务改动。
+对当前技术方案及简历中的技术描述没有实质影响；详情应描述为 Redis + Caffeine 二级缓存，MySQL 为事实源。
+
+未为本次风格调整修复业务缺陷。未发现需要在本次修改中处理的新业务问题；这一结论不等同于全仓库业务正确性审计。

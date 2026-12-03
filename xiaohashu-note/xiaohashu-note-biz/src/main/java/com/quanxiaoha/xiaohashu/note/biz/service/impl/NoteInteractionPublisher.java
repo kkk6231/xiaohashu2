@@ -70,11 +70,13 @@ public class NoteInteractionPublisher {
         String listKey = like ? RedisKeyConstants.buildUserNoteLikeZSetKey(userId)
                 : RedisKeyConstants.buildUserNoteCollectZSetKey(userId);
         String pendingKey = listKey + ":pending:" + noteId;
+        // 列表版本记录最近修改的事件，发送失败时据此避免清理其他请求已经更新的列表。
         String cacheVersionKey = listKey + ":version";
         String eventId = UUID.randomUUID().toString();
         String previousPending = redisTemplate.opsForValue().get(pendingKey);
         int attempts = 0;
         while (true) {
+            // pending 表示异步落库窗口内的操作意图；不存在时以数据库事实表为准。
             if (isActive(userId, noteId, like, previousPending) == targetState) {
                 if (like) {
                     throw new BizException(targetState ? ResponseCodeEnum.NOTE_ALREADY_LIKED : ResponseCodeEnum.NOTE_NOT_LIKED);
@@ -84,6 +86,7 @@ public class NoteInteractionPublisher {
             String expected = previousPending == null ? "" : previousPending;
             Long claimed;
             try {
+                // 比较读取时的 pending 再更新；状态被其他请求修改时，重新读取后有限次重试。
                 claimed = targetState
                         ? executeCacheScript("interaction-zset-add.lua", listKey, cacheVersionKey, pendingKey,
                                 String.valueOf(noteId), String.valueOf(System.currentTimeMillis()),

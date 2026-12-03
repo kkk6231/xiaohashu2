@@ -105,12 +105,12 @@ public class RelationListCache {
 
             boolean fansCache = FANS_CACHE.equals(cacheType);
             // 粉丝只取最近的 N 条，关注列表有上限、直接全取。
-            List<RelationDO> relations = fansCache
+            List<RelationDO> relationDOList = fansCache
                     ? relationDOMapper.followerPage(userId, 0, relationProperties.getFansCacheSize())
                     : relationDOMapper.followingList(userId);
-            List<RelationCacheEntryDTO> cacheEntries = new ArrayList<>(relations.size());
-            for (RelationDO relation : relations) {
-                cacheEntries.add(buildCacheEntry(relation, fansCache));
+            List<RelationCacheEntryDTO> cacheEntries = new ArrayList<>(relationDOList.size());
+            for (RelationDO relationDO : relationDOList) {
+                cacheEntries.add(buildCacheEntry(relationDO, fansCache));
             }
 
             write(cacheType, userId, cacheLock, true, Collections.emptyList(), cacheEntries);
@@ -191,6 +191,7 @@ public class RelationListCache {
 
         Long scriptResult = stringRedisTemplate.execute(WRITE_LIST_SCRIPT,
                 buildCacheKeys(cacheType, userId), luaArgs.toArray());
+        // 锁持有者已变化时拒绝写入；不能让旧任务覆盖新持有者维护的列表。
         if (Objects.isNull(scriptResult) || scriptResult < 0) {
             throw new IllegalStateException("列表缓存写入失败：锁归属已变化");
         }

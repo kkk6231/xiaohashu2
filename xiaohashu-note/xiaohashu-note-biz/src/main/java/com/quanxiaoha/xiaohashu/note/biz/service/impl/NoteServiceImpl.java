@@ -216,8 +216,8 @@ public class NoteServiceImpl implements NoteService {
 
     /**
      * 查询笔记详情。
-     * 读路径是三级缓存：Caffeine 本地 → Redis → MySQL；回源后用 CompletableFuture 并发拉
-     * 作者、正文、计数、关注状态四个下游，把多次 RTT 压成一次。
+     * 读路径先经过 Caffeine、Redis 二级缓存，再回源 MySQL；MySQL 是事实源。
+     * 回源后用 CompletableFuture 并行查询作者、正文、计数及关注状态，减少串行等待。
      * 缓存里只放“公共详情”（不含计数和个人状态），否则会把 A 用户的“已点赞”污染给 B。
      * 笔记不存在时写一个短 TTL 的空值，防止缓存穿透。
      *
