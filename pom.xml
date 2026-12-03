@@ -38,7 +38,6 @@
         <module>xiaohashu-user-relation</module>
         <!-- 计数服务 -->
         <module>xiaohashu-count</module>
-        <!-- 数据对齐服务 -->
         <!-- 搜索服务 -->
         <module>xiaohashu-search</module>
         <!-- 评论服务 -->
@@ -73,7 +72,6 @@
         <hutool.version>5.8.26</hutool.version>
         <commons-lang3.version>3.12.0</commons-lang3.version>
         <dysmsapi.version>2.0.24</dysmsapi.version>
-        <nacos-config.version>0.3.0-RC</nacos-config.version>
         <transmittable-thread-local.version>2.14.2</transmittable-thread-local.version>
         <minio.version>8.2.1</minio.version>
         <aliyun-sdk-oss.version>3.17.4</aliyun-sdk-oss.version>
@@ -85,7 +83,6 @@
         <rocketmq.version>2.2.3</rocketmq.version>
         <rocketmq-client.version>4.9.4</rocketmq-client.version>
         <buffertrigger.version>0.2.21</buffertrigger.version>
-        <xxl-job.version>2.4.1</xxl-job.version>
         <elasticsearch.version>7.3.0</elasticsearch.version>
         <canal.version>1.1.7</canal.version>
     </properties>
@@ -264,13 +261,6 @@
                 <version>${dysmsapi.version}</version>
             </dependency>
 
-            <!-- Nacos 配置中心 -->
-            <dependency>
-                <groupId>com.alibaba.boot</groupId>
-                <artifactId>nacos-config-spring-boot-starter</artifactId>
-                <version>${nacos-config.version}</version>
-            </dependency>
-
             <dependency>
                 <groupId>com.alibaba</groupId>
                 <artifactId>transmittable-thread-local</artifactId>
@@ -340,13 +330,6 @@
                 <groupId>com.github.phantomthief</groupId>
                 <artifactId>buffer-trigger</artifactId>
                 <version>${buffertrigger.version}</version>
-            </dependency>
-
-            <!-- XXL-JOB 分布式定时任务调度 -->
-            <dependency>
-                <groupId>com.xuxueli</groupId>
-                <artifactId>xxl-job-core</artifactId>
-                <version>${xxl-job.version}</version>
             </dependency>
 
             <!-- Elasticsearch 分布式搜索引擎 -->

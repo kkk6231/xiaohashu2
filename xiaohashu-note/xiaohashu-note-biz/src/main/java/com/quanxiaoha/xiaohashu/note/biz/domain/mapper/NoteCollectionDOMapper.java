@@ -3,7 +3,6 @@ package com.quanxiaoha.xiaohashu.note.biz.domain.mapper;
 import com.quanxiaoha.xiaohashu.note.biz.model.vo.FindInteractionNoteListRspVO;
 
 import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteCollectionDO;
-import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteLikeDO;
 import org.apache.ibatis.annotations.Param;
 
 import java.util.List;

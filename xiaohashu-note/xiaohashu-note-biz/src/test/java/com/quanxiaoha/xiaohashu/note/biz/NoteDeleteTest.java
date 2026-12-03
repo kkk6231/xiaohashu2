@@ -53,7 +53,7 @@ class NoteDeleteTest {
         service.deleteNote(request);
         service.deleteNote(request);
         verify(events, times(1)).append(any(NoteDO.class), eq("NOTE_DELETED"), eq(0L), eq(0L));
-        verify(events, times(1)).appendCacheInvalidation(10L);
+        verifyNoMoreInteractions(events);
         verify(interactionMapper, times(1)).countLikes(10L);
         verify(interactionMapper, times(1)).countCollections(10L);
     }

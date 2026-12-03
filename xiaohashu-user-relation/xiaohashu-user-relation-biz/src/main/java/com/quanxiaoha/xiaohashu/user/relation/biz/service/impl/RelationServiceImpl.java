@@ -9,7 +9,6 @@ import com.quanxiaoha.xiaohashu.user.relation.biz.domain.mapper.RelationDOMapper
 import com.quanxiaoha.xiaohashu.user.relation.biz.enums.ResponseCodeEnum;
 import com.quanxiaoha.xiaohashu.user.relation.biz.model.dto.RelationCacheEntryDTO;
 import com.quanxiaoha.xiaohashu.user.relation.biz.model.dto.RelationCacheSnapshotDTO;
-import com.quanxiaoha.xiaohashu.user.relation.biz.domain.dataobject.RelationDO;
 import com.quanxiaoha.xiaohashu.user.relation.biz.model.vo.*;
 import com.quanxiaoha.xiaohashu.user.relation.biz.rpc.RelationCountRpcService;
 import com.quanxiaoha.xiaohashu.user.relation.biz.rpc.UserRpcService;

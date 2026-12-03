@@ -26,7 +26,7 @@ class CountContractTest {
         CountChangeDTO change = new CountChangeDTO("event:1", "20261104",
                 "note", 10L, Map.of("likeTotal", 1L));
         List<String> targetKeys = List.of("counter:{note:10}", "counter:{note:10}:initialized",
-                "counter:{note:10}:seen:20261104", "counter:{note:10}:seen");
+                "counter:{note:10}:seen:20261104");
         countService.apply(List.of(change));
         verify(redisTemplate).execute(any(RedisScript.class), eq(targetKeys), anyString(), eq("604800"));
         when(redisTemplate.execute(any(RedisScript.class), eq(targetKeys), anyString(), eq("604800")))

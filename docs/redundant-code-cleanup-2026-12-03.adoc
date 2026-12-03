@@ -1,0 +1,130 @@
+= 桔子社区冗余代码清理报告（2026-12-03）
+
+== 范围与基线
+
+本次是上一轮轻量化之后的独立清理任务。工作区已有认证、前端登录及笔记/关系/计数修改，均保留；没有执行提交、推送、部署、业务表变更或 Redis 数据操作。tmp、hmdp、tools、前端缓存及预览资源属于已有未跟踪内容，无法判断其用途和所有权，未删除。
+
+== 删除文件及依据
+
+以下 19 个文件在本次开始时存在，均为本次删除：
+
+* `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/model/dto/LikeUnlikeNoteMqDTO.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/model/dto/CollectUnCollectNoteMqDTO.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/enums/LikeUnlikeNoteTypeEnum.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/enums/CollectUnCollectNoteTypeEnum.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/enums/NoteLikeLuaResultEnum.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/enums/NoteUnlikeLuaResultEnum.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/enums/NoteCollectLuaResultEnum.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/enums/NoteUnCollectLuaResultEnum.java`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/resources/lua/batch_add_note_collect_zset_and_expire.lua`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/resources/lua/batch_add_note_like_zset_and_expire.lua`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/resources/lua/note_collect_check_and_update_zset.lua`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/resources/lua/note_like_check_and_update_zset.lua`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/resources/lua/zset_add_note_collect_and_expire.lua`
+* `xiaohashu-note/xiaohashu-note-biz/src/main/resources/lua/zset_add_note_like_and_expire.lua`
+* `xiaohashu-vue3/src/components/layout/AppHeader.vue`
+* `xiaohashu-vue3/src/components/layout/AppSidebar.vue`
+* `xiaohashu-vue3/src/components/note/NoteDetail.vue`
+* `xiaohashu-vue3/src/components/note/TopicSelector.vue`
+* `xiaohashu-vue3/src/assets/logo.svg`
+
+判断依据：
+
+* 两个旧 MQ DTO 没有生产、消费、XML、配置或测试引用，也无 Spring/定时任务注解；当前交互协议使用 NoteInteractionEvent。
+* 六个枚举只在各自定义内出现，当前入口及消费者不再解析它们；对应旧版 Lua 返回协议已不用。
+* 六个 Lua 文件没有 ClassPathResource、字符串文件名或脚本加载入口；当前 NoteInteractionPublisher 实际加载 interaction-zset-add.lua、interaction-zset-remove.lua、interaction-cache-invalidate.lua，三者完整保留。
+* AppHeader、AppSidebar 无导入、路由、动态注册或自动组件加载入口；BasicLayout 使用 HomeHeader。MoreMenu 被 HomeHeader 使用，因此保留。
+* TopicSelector 无引用，当前发布组件自行实现话题选择并调用 topic API；NoteDetail 是未接入页面的占位组件，实际详情使用 NoteDetailModal。
+* logo.svg 是未引用的 Vue 默认图标；头像、favicon、base.css、main.css 和所有实际页面保留。
+
+== 删除方法、常量、配置与依赖
+
+* NoteInteractionMapper.findNote 和 XML 中同名 select 同步删除。全仓没有对应 Java 调用和字符串 statementId 调用；实际删除与事实消费者使用 findNoteForUpdate，保持不变。
+* Note 的 MQConstants 删除 TOPIC_LIKE_OR_UNLIKE、TOPIC_COLLECT_OR_UN_COLLECT、TOPIC_COUNT_NOTE_LIKE、TOPIC_COUNT_NOTE_COLLECT，以及 TAG_LIKE、TAG_UNLIKE、TAG_COLLECT、TAG_UN_COLLECT。全仓旧 Topic 字符串无生产端、消费端或测试引用；注意 CommentLikeUnlikeTopic 是评论业务正在使用的不同 Topic，保留。
+* 根 POM 删除只在 dependencyManagement 声明、没有子模块启用的 com.alibaba.boot:nacos-config-spring-boot-starter 和 com.xuxueli:xxl-job-core，以及 nacos-config.version、xxl-job.version。现用 spring-cloud-starter-alibaba-nacos-config 和 Spring @Scheduled 未修改。移除已不存在数据对齐模块的悬空注释。
+* package.json 与 package-lock.json 同步移除 lodash-es；应用源码和 Vite 配置无引用，锁文件不存在其他包依赖它。锁文件其余包版本未变化。没有运行依赖升级。
+* axios.js、SearchResult.vue 删除三条纯调试 console.log，鉴权错误处理、状态修改及搜索行为保留。
+* 删除以下 15 条仅出现在 import 声明中的无用导入，未格式化文件：
+
+** `xiaohashu-count/xiaohashu-count-biz/src/test/java/com/quanxiaoha/xiaohashu/count/biz/CountReadTest.java`：`java.util.Arrays`。
+** `xiaohashu-auth/src/main/java/com/quanxiaoha/xiaohashu/auth/sms/AliyunSmsClientConfig.java`：`org.springframework.beans.factory.annotation.Autowired`。
+** `xiaohashu-auth/src/main/java/com/quanxiaoha/xiaohashu/auth/controller/TestController.java`：`org.springframework.beans.factory.annotation.Value`。
+** `xiaohashu-kv/xiaohashu-kv-biz/src/main/java/com/quanxiaoha/xiaohashu/kv/biz/service/impl/NoteContentServiceImpl.java`：`java.util.Random`。
+** `xiaohashu-note/xiaohashu-note-biz/src/test/java/com/quanxiaoha/xiaohashu/note/biz/RocketMQTests.java`：`com.alibaba.druid.filter.config.ConfigTools`。
+** `xiaohashu-note/xiaohashu-note-biz/src/test/java/com/quanxiaoha/xiaohashu/note/biz/NoteCardStateTest.java`：`com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteLikeDOMapper`。
+** `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/model/vo/FindNoteDetailRspVO.java`：`java.math.BigInteger`。
+** `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/domain/mapper/NoteCollectionDOMapper.java`：`com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteLikeDO`。
+** `xiaohashu-note/xiaohashu-note-biz/src/main/java/com/quanxiaoha/xiaohashu/note/biz/domain/dataobject/NoteDO.java`：`java.util.Date`。
+** `xiaoha-framework/xiaoha-common/src/main/java/com/quanxiaoha/framework/common/util/DateUtils.java`：`java.time.Duration`。
+** `xiaoha-framework/xiaoha-common/src/main/java/com/quanxiaoha/framework/common/util/DateUtils.java`：`java.time.format.DateTimeFormatter`。
+** `xiaohashu-search/xiaohashu-search-biz/src/main/java/com/quanxiaoha/xiaohashu/search/biz/service/impl/UserServiceImpl.java`：`com.quanxiaoha.xiaohashu.search.biz.index.NoteIndex`。
+** `xiaohashu-user/xiaohashu-user-biz/src/main/java/com/quanxiaoha/xiaohashu/user/biz/service/impl/UserServiceImpl.java`：`com.google.common.collect.Iterables`。
+** `xiaohashu-user/xiaohashu-user-biz/src/main/java/com/quanxiaoha/xiaohashu/user/biz/service/impl/UserServiceImpl.java`：`java.time.Duration`。
+** `xiaohashu-user-relation/xiaohashu-user-relation-biz/src/main/java/com/quanxiaoha/xiaohashu/user/relation/biz/service/impl/RelationServiceImpl.java`：`com.quanxiaoha.xiaohashu.user.relation.biz.domain.dataobject.RelationDO`。
+
+== 保留项及原因
+
+* 所有有注解的 MQ 消费者、Spring Bean、@Scheduled 任务、自动装配 imports 与 Feign 接口，不能用静态调用次数判死。
+* 点赞收藏的 ZSET、pending、Lua 原子校验、顺序消息和独立消费组；关系事实、版本、Outbox、重投、锁及 ZSET/Lua；计数 Hash、日期 seen、批量聚合。未修改其核心行为。
+* universal-cookie 虽然没有直接 import，但 @vueuse/integrations/useCookies 是实际使用入口，其 peer dependency 需要它。
+* BufferTrigger 被评论和计数消费者使用；Nacos、数据库、Redis、MQ 自动装配依赖及共享工具依赖保留。
+* 生成器风格 Mapper CRUD 若无法完整排除运行时用途，本次不批量删除；只删除证据明确的一对 findNote。
+* TestController 有 @RestController 路由，删除会改变对外接口，保留；搜索、评论虽不是最小启动集合，也有真实 Bean、路由及消息消费者，不删除。
+* package-info、历史数据库迁移脚本、压测和回归测试保留。未删除任何失败测试、修改断言或添加跳过。
+* 测试中的 Redis 旧键场景仍用于证明新版不访问旧键，属于有效回归；不是业务兼容分支。
+* 现有配置文件与远程 Nacos 配置保留。没有容器运行配置因本次删除而失去用途；远程配置及部署脚本无法通过本地引用完整证明无用，未推断删除。
+
+== 统计口径与结果
+
+基线取本轮清理开始时的工作区内容，而非 HEAD，避免把上一轮未提交改造算进本次。文件集为 git ls-files --cached --others --exclude-standard 的去重结果中实际存在的 Java、Lua、Vue、JS、CSS、HTML 及 mapper XML。排除 tmp、hmdp、tools、docs、target、node_modules、dist、.npm-cache。行数是含空行/注释的物理行数。依赖锁文件、POM、文档和 SVG 不纳入源码行数。
+
+[options="header"]
+|===
+|指标 |清理前 |清理后 |变化
+|源码文件 |563 |545 |-18
+|源码物理行数 |40114 |39274 |-840
+|===
+
+实际删除文件 19 个，其中一个 SVG 不在上述源码统计内。没有用构建产物体积冒充源码减少。POM/依赖元数据和本报告另计。
+
+其中清理删除 850 行；补齐一个现有测试夹具所需依赖新增 10 行，最终净减少 840 行。
+
+== 行为与简历
+
+本次只删除未接入实现、旧资源和元数据，不改变对外 API、当前业务流程、运行中的 Redis Key、消息协议、缓存策略或计数原子逻辑。简历中的鉴权透传、Leaf、并行聚合、两级缓存、广播失效、互动异步落库、关系可靠派生和计数幂等描述均不因本次清理改变。
+
+构建通过不能证明全部运行行为等价；动态外部调用、手动运维读取旧 Lua 文件等仓库外用途无法完全穷尽，旧源码均可从 Git 历史恢复。
+
+== 验证结果
+
+最终 Vue 生产构建通过（Vite 6.1.0，164 个模块）。package-lock.json 版本核对：其余依赖版本变更数为 0，仅删除 node_modules/lodash-es。
+
+后端编译、回归及未验证项见下方最终补充。
+
+`mvn -o -q -DskipTests compile` 最终全模块编译退出码为 0。26 份 Mapper XML 均可解析，namespace 均有对应 Java 接口。自动装配资源、MapperScan、Feign 入口、MQ 消费者和定时任务的注解/元数据保留。
+
+更正 `docs/relation-refactor.adoc` 中将历史限流版本测试数作为“本次”结果的段落，明确其历史性质并指向当前验证报告。原始启动记录保留为历史操作记录，不当作最新部署配置。
+
+模块级回归采用 Maven 离线 -fae 模式，选择不依赖完整 Spring 服务集群的回归类；MySQL 8.0.27 与 Redis 7.2.3 使用独立临时容器，未接入业务实例。网关 6 项、认证 5 项、用户 6 项、计数 19 项均通过。关系 33 项中 31 项通过、2 项失败、无错误或跳过。
+
+关系失败仍为上一轮已记录的两项：并发关注上限可能突破；列表 ZSet 丢失后增量更新可能形成不完整缓存。本次没有修改相应事务或 Lua，也没有删除/跳过这些失败测试。不能宣称全部回归通过。
+
+扩大笔记回归发现现有 NoteInteractionFactDatabaseTest 手动创建消费者后遗漏 seenMapper、noteMapper 注入，产生空指针。本次仅补齐夹具：去重 Mapper 用保留事件身份的替身，笔记状态 Mapper 返回正常笔记；实际互动事实仍使用 H2 和真实 MyBatis XML，原有记录条数、取消状态断言全部保留。生产实现不变。
+
+未进行真实全链路登录、发布编辑删除、关注取关和前端交互验收；真实 MQ 多实例广播、Nacos/Feign/KV、所有服务启动、干净环境 npm ci 也未验证。现有 SpringBootTest/MQ/Cassandra 教学集成测试需要相应配置和完整环境，未运行，未改写其测试条件。当前模块级测试不能替代上述验收。
+
+夹具补齐后，`mvn -o -q -pl xiaohashu-note/xiaohashu-note-biz -am test -Dtest=NoteInteractionFactDatabaseTest -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false` 单独重跑通过。合并本轮各专项的最终结果（同一用例重跑不重复计数）：
+
+[options="header"]
+|===
+|模块 |用例 |通过 |失败 |错误 |跳过
+|网关 |6 |6 |0 |0 |0
+|认证 |5 |5 |0 |0 |0
+|用户 |6 |6 |0 |0 |0
+|笔记 |62 |62 |0 |0 |0
+|关系 |33 |31 |2 |0 |0
+|计数 |19 |19 |0 |0 |0
+|合计 |131 |129 |2 |0 |0
+|===
+
+`git diff --check` 无空白错误。源码统计最终复核为 545 文件、39274 行。测试后的临时 Redis/MySQL 容器及其临时卷删除，现有业务容器及数据保留。清理交付时尚未暂存、提交或推送；后续提交操作独立执行。

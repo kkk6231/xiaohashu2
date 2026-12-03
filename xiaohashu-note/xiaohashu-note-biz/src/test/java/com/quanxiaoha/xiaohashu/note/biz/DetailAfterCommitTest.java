@@ -13,6 +13,7 @@ class DetailAfterCommitTest {
         var service = new NoteServiceImpl();
         RedisTemplate redis = mock(RedisTemplate.class);
         ReflectionTestUtils.setField(service, "redisTemplate", redis);
+        ReflectionTestUtils.setField(service, "rocketMQTemplate", mock(org.apache.rocketmq.spring.core.RocketMQTemplate.class));
         TransactionSynchronizationManager.initSynchronization();
         try {
             ReflectionTestUtils.invokeMethod(service, "invalidateDetailAfterCommit", 1L);

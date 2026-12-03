@@ -39,7 +39,6 @@ class RelationFlowTest {
     static StringRedisTemplate redis;
     static RelationLocks locks;
     static RelationListCache cache;
-    static RelationDatabaseRateLimiter databaseRateLimiter;
     static RelationProperties properties;
     static ObjectMapper json;
     RelationCommandService commands;
@@ -78,14 +77,12 @@ class RelationFlowTest {
         properties = new RelationProperties();
         properties.setFansCacheSize(3);
         locks = wire(RelationLocks.class, redis, properties);
-        databaseRateLimiter = mock(RelationDatabaseRateLimiter.class);
-        cache = wire(RelationListCache.class, redis, relations, locks, properties, databaseRateLimiter);
+        cache = wire(RelationListCache.class, redis, relations, locks, properties);
         json = new JacksonAutoConfiguration().objectMapper();
     }
 
     @BeforeEach
     void reset() {
-        org.mockito.Mockito.reset(databaseRateLimiter);
         jdbc.update("DELETE FROM t_relation_outbox");
         jdbc.update("DELETE FROM t_relation_user_lock");
         jdbc.update("DELETE FROM t_following");
@@ -233,16 +230,19 @@ class RelationFlowTest {
         String meta = RelationLocks.prefix("following", 10) + "meta";
         var empty = cache.load("following", 10, 0, -1);
         assertEquals(0, empty.getCount());
+        assertEquals("0", redis.opsForHash().get(meta, "cached_count"));
         Object expireBefore = redis.opsForHash().get(meta, "expire_at");
         commands.change(10, 20, true);
         cache.syncFollowing(10, 20);
         var active = cache.read("following", 10, 0, -1);
         assertEquals(1, active.getCount());
+        assertEquals("1", redis.opsForHash().get(meta, "cached_count"));
         // 增量更新不能续期：expire_at 必须保持不变
         assertEquals(expireBefore, redis.opsForHash().get(meta, "expire_at"));
         commands.change(10, 20, false);
         cache.syncFollowing(10, 20);
         assertEquals(0, cache.read("following", 10, 0, -1).getCount());
+        assertEquals("0", redis.opsForHash().get(meta, "cached_count"));
         assertNotNull(cache.read("following", 10, 0, -1));
     }
 
@@ -255,6 +255,46 @@ class RelationFlowTest {
         cache.syncFollowing(10, 20);
         assertNull(cache.read("following", 10, 0, -1));
         assertEquals(2, cache.load("following", 10, 0, -1).getCount());
+    }
+
+    @Test
+    void readOfEvictedZsetMissesAndReloadsCompleteList() {
+        commands.change(10, 20, true);
+        commands.change(10, 30, true);
+        cache.load("following", 10, 0, -1);
+        String prefix = RelationLocks.prefix("following", 10);
+        redis.delete(prefix + "list");
+        assertNull(cache.read("following", 10, 0, -1));
+        assertFalse(redis.hasKey(prefix + "meta"));
+        assertEquals(2, cache.load("following", 10, 0, -1).getCount());
+    }
+
+    @Test
+    void legacyMetadataIsReloadedWithoutPartialIncrementalRebuild() {
+        commands.change(10, 20, true);
+        commands.change(10, 30, true);
+        String meta = RelationLocks.prefix("following", 10) + "meta";
+        cache.load("following", 10, 0, -1);
+        redis.opsForHash().delete(meta, "cached_count");
+        cache.syncFollowing(10, 20);
+        assertNull(cache.read("following", 10, 0, -1));
+        assertEquals(2, cache.load("following", 10, 0, -1).getCount());
+        redis.opsForHash().delete(meta, "cached_count");
+        assertNull(cache.read("following", 10, 0, -1));
+    }
+
+    @Test
+    void followerEvictionDoesNotCreateSingleMemberList() {
+        var time = LocalDateTime.of(2026, 1, 1, 0, 0);
+        project(10, 50, 1, 1, time);
+        project(20, 50, 1, 1, time);
+        cache.load("followers", 50, 0, -1);
+        redis.delete(RelationLocks.prefix("followers", 50) + "list");
+        try (var lock = locks.acquire("followers", 50)) {
+            cache.syncFollowerLocked(10, 50, lock);
+        }
+        assertNull(cache.read("followers", 50, 0, -1));
+        assertEquals(2, cache.load("followers", 50, 0, -1).getCount());
     }
 
     @Test
@@ -344,39 +384,55 @@ class RelationFlowTest {
     }
 
     @Test
-    void coldListsAreRateLimitedBeforeReadingDatabase() {
-        RelationDOMapper mapper = mock(RelationDOMapper.class);
-        var limitedCache = wire(RelationListCache.class, redis, mapper, locks, properties, databaseRateLimiter);
-        doThrow(new com.quanxiaoha.framework.common.exception.BizException(
-                com.quanxiaoha.xiaohashu.user.relation.biz.enums.ResponseCodeEnum.RELATION_BUSY))
-                .when(databaseRateLimiter).acquire();
-        for (String kind : List.of("following", "followers")) {
-            assertThrows(com.quanxiaoha.framework.common.exception.BizException.class,
-                    () -> limitedCache.load(kind, 50, 0, 1));
-            assertNull(cache.read(kind, 50, 0, 1));
-        }
-        verifyNoInteractions(mapper);
-        verify(databaseRateLimiter, times(2)).acquire();
-    }
-
-    @Test
-    void initializationConsumesOnePermitAndSubsequentHitsConsumeNone() {
+    void initializationAndSubsequentHitsReturnSameList() {
         cache.load("following", 10, 0, 1);
         cache.load("following", 10, 0, 1);
         cache.load("followers", 50, 0, 1);
         cache.load("followers", 50, 0, 1);
-        verify(databaseRateLimiter, times(2)).acquire();
+        assertNotNull(cache.read("following", 10, 0, 1));
+        assertNotNull(cache.read("followers", 50, 0, 1));
     }
 
     @Test
-    void cacheFilledBeforeLockAcquisitionDoesNotConsumePermit() {
+    void cacheFilledBeforeLockAcquisitionDoesNotQueryDatabase() {
         var empty = new com.quanxiaoha.xiaohashu.user.relation.biz.model.dto.RelationCacheSnapshotDTO(
                 0, List.of());
         RelationDOMapper mapper = mock(RelationDOMapper.class);
-        var recheckedCache = spy(wire(RelationListCache.class, redis, mapper, locks, properties, databaseRateLimiter));
+        var recheckedCache = spy(wire(RelationListCache.class, redis, mapper, locks, properties));
         doReturn(null, empty).when(recheckedCache).read("followers", 50, 0, 1);
         assertSame(empty, recheckedCache.load("followers", 50, 0, 1));
-        verifyNoInteractions(mapper, databaseRateLimiter);
+        verifyNoInteractions(mapper);
+    }
+
+    @Test
+    void concurrentInitializationQueriesOnceAndReturnsCompleteList() throws Exception {
+        commands.change(10, 20, true);
+        commands.change(10, 30, true);
+        var mapper = mock(RelationDOMapper.class);
+        when(mapper.followingList(10)).thenAnswer(call -> relations.followingList(10));
+        var initializingCache = wire(RelationListCache.class, redis, mapper, locks, properties);
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        long oldWait = properties.getLockWaitMillis();
+        properties.setLockWaitMillis(5000);
+        try {
+            var first = executor.submit(() -> {
+                start.await();
+                return initializingCache.load("following", 10, 0, -1);
+            });
+            var second = executor.submit(() -> {
+                start.await();
+                return initializingCache.load("following", 10, 0, -1);
+            });
+            start.countDown();
+            assertEquals(2, first.get(10, java.util.concurrent.TimeUnit.SECONDS).getCount());
+            assertEquals(2, second.get(10, java.util.concurrent.TimeUnit.SECONDS).getCount());
+            verify(mapper, times(1)).followingList(10);
+        } finally {
+            executor.shutdownNow();
+            executor.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS);
+            properties.setLockWaitMillis(oldWait);
+        }
     }
 
     private List<Long> fanIds() {

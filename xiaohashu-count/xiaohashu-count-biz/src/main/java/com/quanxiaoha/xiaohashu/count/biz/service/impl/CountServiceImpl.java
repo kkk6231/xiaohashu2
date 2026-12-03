@@ -98,11 +98,10 @@ public class CountServiceImpl implements CountService {
         String targetKey = buildTargetKey(firstChange.getTargetType(), firstChange.getTargetId());
         String initializedKey = targetKey + ":initialized";
         String dailySeenKey = targetKey + ":seen:" + firstChange.getSeenBucket();
-        String legacySeenKey = targetKey + ":seen";
         List<Map<String, Object>> scriptEvents = buildScriptEvents(targetChanges);
         try {
             redisTemplate.execute(updateScript,
-                    List.of(targetKey, initializedKey, dailySeenKey, legacySeenKey),
+                    List.of(targetKey, initializedKey, dailySeenKey),
                     objectMapper.writeValueAsString(scriptEvents), String.valueOf(SEEN_RETENTION_SECONDS));
         } catch (JsonProcessingException exception) {
             throw new IllegalArgumentException("计数事件序列化失败", exception);
@@ -185,7 +184,7 @@ public class CountServiceImpl implements CountService {
                 for (Long id : ids) {
                     String targetKey = buildTargetKey(type, id);
                     stringOperations.execute(readScript,
-                            List.of(targetKey, targetKey + ":initialized", targetKey + ":seen"),
+                            List.of(targetKey, targetKey + ":initialized"),
                             fields.toArray());
                 }
                 return null;

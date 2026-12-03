@@ -54,7 +54,6 @@ class NoteDetailTest {
         redis = mock(RedisTemplate.class);
         cache = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(cache);
-        when(cache.setIfAbsent(anyString(), anyString(), eq(60L), eq(TimeUnit.SECONDS))).thenReturn(true);
         ReflectionTestUtils.setField(service, "threadPoolTaskExecutor", executor);
         ReflectionTestUtils.setField(service, "userRpcService", users);
         ReflectionTestUtils.setField(service, "keyValueRpcService", contents);
@@ -118,8 +117,8 @@ class NoteDetailTest {
         assertTrue(detail.isCountsAvailable());
         verify(users, never()).findById(30L);
         ArgumentCaptor<String> cachedJson = ArgumentCaptor.forClass(String.class);
-        verify(redis, timeout(1000)).execute(any(org.springframework.data.redis.core.script.RedisScript.class),
-                anyList(), anyString(), cachedJson.capture(), anyLong());
+        verify(cache, timeout(1000)).set(eq("note:detail:" + note.getId()),
+                cachedJson.capture(), anyLong(), eq(TimeUnit.SECONDS));
         FindNoteDetailRspVO cached = JsonUtils.parseObject(cachedJson.getValue(), FindNoteDetailRspVO.class);
         assertNull(cached.getFollowing());
         assertNull(cached.getLikeTotal());
@@ -137,8 +136,7 @@ class NoteDetailTest {
         when(contents.findNoteContent("content-id")).thenThrow(new IllegalStateException("KV unavailable"));
         BizException failure = assertThrows(BizException.class, () -> service.findNoteDetail(request));
         assertEquals("NOTE-20012", failure.getErrorCode());
-        verify(redis, never()).execute(any(org.springframework.data.redis.core.script.RedisScript.class),
-                anyList(), anyString(), anyString(), anyLong());
+        verify(cache, never()).set(anyString(), anyString(), anyLong(), any(TimeUnit.class));
     }
 
     /** 作者资料无缓存且查询失败时返回明确错误。 */
@@ -211,7 +209,7 @@ class NoteDetailTest {
         verifyNoInteractions(contents);
     }
 
-    /** 缓存复用正文，但读取最新作者资料；匿名访问不发起关系查询。 */
+    /** 缓存复用正文和作者资料；匿名访问不发起作者及关系查询。 */
     @Test
     void cachedAnonymousDetailSkipsCoreRpcAndRelation() {
         LoginUserContextHolder.remove();
@@ -220,13 +218,73 @@ class NoteDetailTest {
         when(cache.get(anyString())).thenReturn(JsonUtils.toJsonString(cached));
         FindNoteDetailRspVO detail = service.findNoteDetail(request).getData();
         assertEquals("缓存正文", detail.getContent());
-        assertEquals("作者", detail.getCreatorName());
+        assertEquals("缓存作者", detail.getCreatorName());
         assertFalse(detail.getFollowing());
-        verify(users).findById(20L);
-        verifyNoInteractions(contents, relations);
+        verify(notes, times(1)).selectByPrimaryKey(note.getId());
+        verifyNoInteractions(users, contents, relations);
+    }
+
+    @Test
+    void bothCacheLevelsReuseAuthorAndCheckPermissionOnlyOnceAfterAggregation() {
+        String json = JsonUtils.toJsonString(FindNoteDetailRspVO.builder().id(note.getId())
+                .creatorId(20L).creatorName("缓存作者").avatar("avatar-ref").visible(0).build());
+        for (boolean local : new boolean[]{true, false}) {
+            localCache.invalidateAll();
+            clearInvocations(notes, users, counts, relations);
+            note.setVisible(0);
+            when(cache.get(anyString())).thenReturn(json);
+            if (local) localCache.put(note.getId(), json);
+            var detail = service.findNoteDetail(request).getData();
+            assertEquals("缓存作者", detail.getCreatorName());
+            assertEquals("avatar-ref", detail.getAvatar());
+            verify(notes, times(1)).selectByPrimaryKey(note.getId());
+            verifyNoInteractions(users, contents);
+
+            // 聚合过程中变为私密：必须由最后的唯一一次数据库检查拒绝访问。
+            clearInvocations(notes);
+            when(counts.findNote(note.getId())).thenAnswer(call -> {
+                note.setVisible(1);
+                return new NoteCountDTO();
+            });
+            assertThrows(BizException.class, () -> service.findNoteDetail(request));
+            verify(notes, times(1)).selectByPrimaryKey(note.getId());
+            when(counts.findNote(note.getId())).thenReturn(new NoteCountDTO());
+        }
+    }
+
+    @Test
+    void responseSigningNeverChangesCachedAvatarReference() {
+        var author = new FindUserByIdRspDTO();
+        author.setNickName("作者");
+        author.setAvatar("avatar-ref");
+        when(users.findById(20L)).thenReturn(author);
+        var first = service.findNoteDetail(request);
+        var advice = new com.quanxiaoha.xiaohashu.note.biz.controller.NoteImageSigningAdvice();
+        var signer = mock(com.quanxiaoha.xiaohashu.oss.api.FileReadFeignApi.class);
+        var response = mock(org.springframework.http.server.ServerHttpResponse.class);
+        when(response.getHeaders()).thenReturn(new org.springframework.http.HttpHeaders());
+        var sequence = new java.util.concurrent.atomic.AtomicInteger();
+        when(signer.sign(anyList())).thenAnswer(call -> {
+            int version = sequence.incrementAndGet();
+            return ((java.util.List<String>) call.getArgument(0)).stream()
+                    .map(value -> value + "?signed=" + version).toList();
+        });
+        ReflectionTestUtils.setField(advice, "signer", signer);
+        advice.beforeBodyWrite(first, null, org.springframework.http.MediaType.APPLICATION_JSON,
+                null, null, response);
+        assertEquals("avatar-ref?signed=1", first.getData().getAvatar());
+        clearInvocations(users);
+        var second = service.findNoteDetail(request);
+        assertEquals("avatar-ref", second.getData().getAvatar());
+        advice.beforeBodyWrite(second, null, org.springframework.http.MediaType.APPLICATION_JSON,
+                null, null, response);
+        assertEquals("avatar-ref?signed=2", second.getData().getAvatar());
+        assertEquals("avatar-ref", JsonUtils.parseObject(localCache.getIfPresent(note.getId()),
+                FindNoteDetailRspVO.class).getAvatar());
+        verifyNoInteractions(users);
     }
     @Test
-    void invalidationWhileDetailIsLoadingPreventsLocalRefill() throws Exception {
+    void invalidationWhileDetailIsLoadingMayRefillOldValue() throws Exception {
         var reading = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         when(contents.findNoteContent("content-id")).thenAnswer(call -> {
@@ -241,64 +299,68 @@ class NoteDetailTest {
             service.deleteNoteLocalCache(note.getId());
             release.countDown();
             assertEquals("旧正文", detail.get(3, TimeUnit.SECONDS).getData().getContent());
-            assertNull(localCache.getIfPresent(note.getId()));
+            assertNotNull(localCache.getIfPresent(note.getId()));
         } finally {
             release.countDown();
             caller.shutdownNow();
         }
     }
     @Test
-    void queuedOldRedisRefillIsRejectedAfterOutboxInvalidation() {
-        String port = System.getenv("NOTE_TEST_REDIS_PORT");
-        Assumptions.assumeTrue(port != null, "独立测试 Redis 未启动");
-        var factory = new org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory(
-                "127.0.0.1", Integer.parseInt(port));
-        factory.afterPropertiesSet();
-        var realRedis = new com.quanxiaoha.xiaohashu.note.biz.config.RedisTemplateConfig().redisTemplate(factory);
-        var keys = java.util.List.of(
-                com.quanxiaoha.xiaohashu.note.biz.constant.RedisKeyConstants.buildNoteDetailKey(note.getId()),
-                com.quanxiaoha.xiaohashu.note.biz.constant.RedisKeyConstants.buildNoteDetailRefillKey(note.getId()));
-        try {
-            realRedis.delete(keys);
-            ReflectionTestUtils.setField(service, "redisTemplate", realRedis);
-            var rebuild = spy(executor);
-            doReturn(mock(java.util.concurrent.Future.class)).when(rebuild).submit(any(Runnable.class));
-            ReflectionTestUtils.setField(service, "threadPoolTaskExecutor", rebuild);
-            assertEquals("正文", service.findNoteDetail(request).getData().getContent());
+    void detailCachesUseShortTtlAndDoNotContainViewerState() {
+        service.findNoteDetail(request);
+        var json = ArgumentCaptor.forClass(String.class);
+        var seconds = ArgumentCaptor.forClass(Long.class);
+        verify(cache).set(eq("note:detail:" + note.getId()), json.capture(), seconds.capture(), eq(TimeUnit.SECONDS));
+        assertTrue(seconds.getValue() >= 600 && seconds.getValue() <= 1200);
+        var shared = JsonUtils.parseObject(json.getValue(), FindNoteDetailRspVO.class);
+        assertFalse(shared.isLiked());
+        assertNull(shared.getFollowing());
+        assertEquals(60, localCache.policy().expireAfterWrite().orElseThrow().getExpiresAfter(TimeUnit.SECONDS));
+        verify(cache, never()).setIfAbsent(anyString(), anyString(), anyLong(), any(TimeUnit.class));
+    }
 
-            var tasks = mock(NoteEventOutboxMapper.class);
-            var outbox = new com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteOutboxPublisher();
-            var rocket = mock(org.apache.rocketmq.spring.core.RocketMQTemplate.class);
-            var sent = new org.apache.rocketmq.client.producer.SendResult();
-            sent.setSendStatus(org.apache.rocketmq.client.producer.SendStatus.SEND_OK);
-            when(rocket.syncSend(anyString(), (Object) eq(note.getId()))).thenReturn(sent);
-            when(tasks.candidates()).thenReturn(java.util.List.of(
-                    com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteEventOutboxDO.builder()
-                            .id(1L).noteId(note.getId()).eventType("CACHE_INVALIDATE").build()));
-            when(tasks.claim(eq(1L), anyString())).thenReturn(1);
-            ReflectionTestUtils.setField(outbox, "outboxMapper", tasks);
-            ReflectionTestUtils.setField(outbox, "rocketMQTemplate", rocket);
-            ReflectionTestUtils.setField(outbox, "redisTemplate",
-                    new org.springframework.data.redis.core.StringRedisTemplate(factory));
-            outbox.scan();
-            service.deleteNoteLocalCache(note.getId());
-            verify(tasks).sent(eq(1L), anyString());
+    @Test
+    void redisReadAndWriteFailureStillReturnsDatabaseDetailAndFillsLocalCache() {
+        when(cache.get(anyString())).thenThrow(new IllegalStateException("Redis unavailable"));
+        doThrow(new IllegalStateException("Redis unavailable")).when(cache)
+                .set(anyString(), anyString(), anyLong(), eq(TimeUnit.SECONDS));
+        assertEquals("正文", service.findNoteDetail(request).getData().getContent());
+        assertNotNull(localCache.getIfPresent(note.getId()));
+    }
 
-            var refill = ArgumentCaptor.forClass(Runnable.class);
-            verify(rebuild).submit(refill.capture());
-            when(contents.findNoteContent("content-id")).thenReturn("新版正文");
-            assertEquals("新版正文", service.findNoteDetail(request).getData().getContent());
-            // 新查询已创建新令牌，旧任务仍不能回填。
-            refill.getValue().run();
-            assertNull(realRedis.opsForValue().get(keys.get(0)));
-            verify(rebuild, times(2)).submit(refill.capture());
-            refill.getValue().run();
-            assertEquals("新版正文", JsonUtils.parseObject(
-                    (String) realRedis.opsForValue().get(keys.get(0)), FindNoteDetailRspVO.class).getContent());
-        } finally {
-            realRedis.delete(keys);
-            factory.destroy();
+    @Test
+    void missingNoteUsesSynchronousShortNegativeCache() {
+        when(notes.selectByPrimaryKey(note.getId())).thenReturn(null);
+        assertThrows(BizException.class, () -> service.findNoteDetail(request));
+        verify(cache).set(eq("note:detail:" + note.getId()), eq("null"),
+                longThat(ttl -> ttl >= 30 && ttl <= 60), eq(TimeUnit.SECONDS));
+    }
+
+    @Test
+    void staleLocalAndRedisDetailsCannotExposeDeletedOrPrivateNote() {
+        String json = JsonUtils.toJsonString(FindNoteDetailRspVO.builder()
+                .id(note.getId()).creatorId(20L).visible(0).content("旧正文").build());
+        for (boolean local : new boolean[]{true, false}) {
+            for (boolean deleted : new boolean[]{true, false}) {
+                localCache.invalidateAll();
+                if (local) localCache.put(note.getId(), json);
+                when(cache.get(anyString())).thenReturn(json);
+                note.setStatus(deleted ? 2 : 1);
+                note.setVisible(deleted ? 0 : 1);
+                assertThrows(BizException.class, () -> service.findNoteDetail(request));
+            }
         }
+    }
+
+    @Test
+    void deletionWhileLoadingContentPreventsResponseAndRefill() {
+        when(contents.findNoteContent("content-id")).thenAnswer(call -> {
+            note.setStatus(2);
+            return "旧正文";
+        });
+        assertThrows(BizException.class, () -> service.findNoteDetail(request));
+        verify(cache, never()).set(anyString(), anyString(), anyLong(), any(TimeUnit.class));
+        assertNull(localCache.getIfPresent(note.getId()));
     }
 
     @Test

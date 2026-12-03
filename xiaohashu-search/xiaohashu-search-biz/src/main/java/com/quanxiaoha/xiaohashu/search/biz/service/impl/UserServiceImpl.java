@@ -7,7 +7,6 @@ import com.quanxiaoha.framework.common.response.Response;
 import com.quanxiaoha.framework.common.util.NumberUtils;
 import com.quanxiaoha.xiaohashu.dto.RebuildUserDocumentReqDTO;
 import com.quanxiaoha.xiaohashu.search.biz.domain.mapper.SelectMapper;
-import com.quanxiaoha.xiaohashu.search.biz.index.NoteIndex;
 import com.quanxiaoha.xiaohashu.search.biz.index.UserIndex;
 import com.quanxiaoha.xiaohashu.search.biz.model.vo.SearchUserReqVO;
 import com.quanxiaoha.xiaohashu.search.biz.model.vo.SearchUserRspVO;

@@ -25,8 +25,6 @@ public class RelationProperties {
     private long sendTimeoutMillis = 5000;
     /** 每次扫描的最大关系数 */
     private int dispatchBatchSize = 100;
-    /** 每个实例每秒允许的列表初始化次数（深分页不再回源，只剩冷启动这一处查库） */
-    private double databaseQueryPermitsPerSecond = 50;
 
     @PostConstruct
     public void validate() {
@@ -36,8 +34,7 @@ public class RelationProperties {
                 || lockLeaseMillis < 3000
                 || lockWaitMillis < 0 || lockWaitMillis > 5000
                 || sendTimeoutMillis < 1
-                || dispatchBatchSize < 1
-                || databaseQueryPermitsPerSecond <= 0) {
+                || dispatchBatchSize < 1) {
             throw new IllegalArgumentException("用户关系服务配置不合法，请检查容量、租约和超时设置");
         }
     }

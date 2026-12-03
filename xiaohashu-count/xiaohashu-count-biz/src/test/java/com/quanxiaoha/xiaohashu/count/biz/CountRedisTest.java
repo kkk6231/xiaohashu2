@@ -162,17 +162,19 @@ class CountRedisTest {
         assertFalse(redis.hasKey(key + ":seen:" + SEEN_BUCKET));
     }
 
-    /** 升级前的永久 seen 仍参与去重，避免旧消息在切换后重复累计。 */
+    /** 只访问日期分桶，遗留键即使类型不同也不会影响新版读写。 */
     @Test
-    void legacySeenStillDeduplicatesDuringMigration() {
+    void onlyDailySeenParticipatesInDeduplication() {
         String targetKey = "counter:{note:" + id + "}";
         redis.opsForHash().put(targetKey, "likeTotal", "1");
-        redis.opsForSet().add(targetKey + ":seen", "legacy-event");
+        redis.opsForValue().set(targetKey + ":seen", "unused-legacy-data");
 
         service.apply(List.of(note("legacy-event", 1)));
 
-        assertEquals(1, service.findNotes(List.of(id)).get(0).getLikeTotal());
-        assertFalse(redis.hasKey(targetKey + ":seen:" + SEEN_BUCKET));
+        service.apply(List.of(note("legacy-event", 1)));
+        assertEquals(2, service.findNotes(List.of(id)).get(0).getLikeTotal());
+        assertTrue(redis.hasKey(targetKey + ":seen:" + SEEN_BUCKET));
+        assertEquals("unused-legacy-data", redis.opsForValue().get(targetKey + ":seen"));
     }
 
     /** 不同事件日期写入不同 Set，两个分片都设置自动过期时间。 */

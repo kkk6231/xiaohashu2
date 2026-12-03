@@ -1,6 +1,5 @@
 package com.quanxiaoha.xiaohashu.note.biz;
 
-import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteLikeDOMapper;
 import com.quanxiaoha.xiaohashu.note.biz.rpc.CountRpcService;
 import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteCardStateService;
 import com.quanxiaoha.xiaohashu.count.api.dto.NoteCountDTO;

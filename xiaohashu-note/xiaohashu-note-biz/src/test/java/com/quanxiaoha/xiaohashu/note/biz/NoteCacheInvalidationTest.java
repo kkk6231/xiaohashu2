@@ -1,65 +1,95 @@
 package com.quanxiaoha.xiaohashu.note.biz;
 
-import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteEventOutboxDO;
-import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteEventOutboxMapper;
-import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteOutboxPublisher;
-import com.quanxiaoha.xiaohashu.note.biz.constant.RedisKeyConstants;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.quanxiaoha.xiaohashu.note.biz.constant.MQConstants;
+import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteServiceImpl;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.client.producer.SendStatus;
-import org.junit.jupiter.api.Test;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import org.junit.jupiter.api.*;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.messaging.Message;
 import org.springframework.test.util.ReflectionTestUtils;
-import java.util.List;
-import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class NoteCacheInvalidationTest {
-    /** Redis 删除失败时保留 Outbox，不发送广播、不标记成功。 */
-    @Test
-    void redisFailureRetainsTaskForRetry() {
-        NoteEventOutboxMapper mapper = mock(NoteEventOutboxMapper.class);
-        StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        RocketMQTemplate mq = mock(RocketMQTemplate.class);
-        NoteOutboxPublisher publisher = publisher(mapper, redis, mq);
-        when(redis.execute(any(RedisScript.class), anyList())).thenThrow(new IllegalStateException("redis unavailable"));
-        publisher.scan();
-        verify(mapper).failed(eq(7L), anyString());
-        verify(mapper, never()).sent(anyLong(), anyString());
-        verifyNoInteractions(mq);
+    private NoteServiceImpl service;
+    private RedisTemplate<String, String> redis;
+    private RocketMQTemplate mq;
+    private Cache<Long, String> local;
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setup() {
+        service = new NoteServiceImpl();
+        redis = mock(RedisTemplate.class);
+        mq = mock(RocketMQTemplate.class);
+        ReflectionTestUtils.setField(service, "redisTemplate", redis);
+        ReflectionTestUtils.setField(service, "rocketMQTemplate", mq);
+        local = (Cache<Long, String>) ReflectionTestUtils.getField(service, "LOCAL_CACHE");
+        local.put(10L, "old");
+        TransactionSynchronizationManager.initSynchronization();
     }
 
-    /** 成功路径先删除 Redis、再广播，最后确认任务；再次执行允许重复失效。 */
-    @Test
-    void successAcknowledgesOnlyAfterBothInvalidations() {
-        NoteEventOutboxMapper mapper = mock(NoteEventOutboxMapper.class);
-        StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        RocketMQTemplate mq = mock(RocketMQTemplate.class);
-        NoteOutboxPublisher publisher = publisher(mapper, redis, mq);
-        SendResult result = new SendResult();
-        result.setSendStatus(SendStatus.SEND_OK);
-        when(mq.syncSend(anyString(), (Object) eq(10L))).thenReturn(result);
-        publisher.scan();
-        var order = inOrder(redis, mq, mapper);
-        order.verify(redis).execute(any(RedisScript.class), eq(List.of(
-                RedisKeyConstants.buildNoteDetailKey(10L), RedisKeyConstants.buildNoteDetailRefillKey(10L))));
-        order.verify(mq).syncSend(anyString(), (Object) eq(10L));
-        order.verify(mapper).sent(eq(7L), anyString());
+    @AfterEach
+    void cleanup() {
+        TransactionSynchronizationManager.clearSynchronization();
+        local.invalidateAll();
     }
 
-    /** 模拟投递器从数据库读到已提交的缓存任务。 */
-    private NoteOutboxPublisher publisher(NoteEventOutboxMapper mapper, StringRedisTemplate redis, RocketMQTemplate mq) {
-        NoteEventOutboxDO task = NoteEventOutboxDO.builder()
-                .id(7L)
-                .noteId(10L)
-                .eventType("CACHE_INVALIDATE")
-                .build();
-        when(mapper.candidates()).thenReturn(List.of(task));
-        when(mapper.claim(eq(7L), anyString())).thenReturn(1);
-        NoteOutboxPublisher publisher = new NoteOutboxPublisher();
-        ReflectionTestUtils.setField(publisher, "outboxMapper", mapper);
-        ReflectionTestUtils.setField(publisher, "redisTemplate", redis);
-        ReflectionTestUtils.setField(publisher, "rocketMQTemplate", mq);
-        return publisher;
+    private void commit() {
+        ReflectionTestUtils.invokeMethod(service, "invalidateDetailAfterCommit", 10L);
+        verifyNoInteractions(redis, mq);
+        assertEquals("old", local.getIfPresent(10L));
+        assertDoesNotThrow(() -> TransactionSynchronizationManager.getSynchronizations().get(0).afterCommit());
+        assertNull(local.getIfPresent(10L));
+    }
+
+    @Test
+    void commitDeletesRedisThenBroadcasts() {
+        var sent = new SendResult();
+        sent.setSendStatus(SendStatus.SEND_OK);
+        when(mq.syncSend(eq(MQConstants.TOPIC_DELETE_NOTE_LOCAL_CACHE), any(Message.class), eq(3000L)))
+                .thenReturn(sent);
+        commit();
+        var order = inOrder(redis, mq);
+        order.verify(redis).delete("note:detail:10");
+        var message = org.mockito.ArgumentCaptor.forClass(Message.class);
+        order.verify(mq).syncSend(eq(MQConstants.TOPIC_DELETE_NOTE_LOCAL_CACHE), message.capture(), eq(3000L));
+        assertEquals(10L, message.getValue().getPayload());
+    }
+
+    @Test
+    void redisFailureStillAttemptsBroadcast() {
+        when(redis.delete("note:detail:10")).thenThrow(new IllegalStateException("redis unavailable"));
+        commit();
+        verify(mq).syncSend(eq(MQConstants.TOPIC_DELETE_NOTE_LOCAL_CACHE), any(Message.class), eq(3000L));
+    }
+
+    @Test
+    void mqFailureDoesNotEscapeAfterCommit() {
+        when(mq.syncSend(anyString(), any(Message.class), anyLong()))
+                .thenThrow(new IllegalStateException("mq unavailable"));
+        commit();
+        verify(redis).delete("note:detail:10");
+    }
+
+    @Test
+    void unconfirmedSendDoesNotEscapeAfterCommit() {
+        var sent = new SendResult();
+        sent.setSendStatus(SendStatus.FLUSH_DISK_TIMEOUT);
+        when(mq.syncSend(anyString(), any(Message.class), anyLong())).thenReturn(sent);
+        commit();
+    }
+
+    @Test
+    void broadcastConsumerInvalidatesLocalCache() {
+        var consumer = new com.quanxiaoha.xiaohashu.note.biz.consumer.DeleteNoteLocalCacheConsumer();
+        ReflectionTestUtils.setField(consumer, "noteService", service);
+        consumer.onMessage("10");
+        assertNull(local.getIfPresent(10L));
+        verifyNoInteractions(redis, mq);
     }
 }

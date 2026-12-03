@@ -61,11 +61,11 @@ class NoteInteractionPublisherTest {
         assertTrue(event.getTargetState());
         assertDoesNotThrow(() -> java.time.LocalDateTime.parse(event.getOccurredAt()));
         when(result.getSendStatus()).thenReturn(SendStatus.FLUSH_DISK_TIMEOUT);
-        var uncertain = publisher.submit(2L, "LIKE", true);
-        assertTrue(uncertain.isSuccess());
-        assertNull(uncertain.getData());
+        var uncertain = assertThrows(com.quanxiaoha.framework.common.exception.BizException.class,
+                () -> publisher.submit(2L, "LIKE", true));
+        assertEquals(ResponseCodeEnum.NOTE_INTERACTION_RESULT_UNKNOWN.getErrorCode(), uncertain.getErrorCode());
     }
-    /** Broker 明确拒绝时恢复缓存；发送超时时保留缓存并返回成功。 */
+    /** Broker 明确拒绝时恢复缓存；发送超时时保留缓存并报告结果未知。 */
     @Test
     @SuppressWarnings({"unchecked", "rawtypes"})
     void invalidatesOnlyForDefiniteBrokerRejection() {
@@ -91,17 +91,21 @@ class NoteInteractionPublisherTest {
                 .thenThrow(rejected).thenThrow(new org.springframework.messaging.MessagingException("timeout"))
                 .thenThrow(new org.springframework.messaging.MessagingException("no route",
                         new org.apache.rocketmq.client.exception.MQClientException("No route info for this topic, test", null)));
-        assertThrows(org.springframework.messaging.MessagingException.class, () -> publisher.submit(2L, "LIKE", false));
+        assertEquals(ResponseCodeEnum.NOTE_INTERACTION_SEND_FAIL.getErrorCode(),
+                assertThrows(com.quanxiaoha.framework.common.exception.BizException.class,
+                        () -> publisher.submit(2L, "LIKE", false)).getErrorCode());
         long scriptsAfterReject = mockingDetails(redis).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("execute")).count();
         assertEquals(2L, scriptsAfterReject);
-        var uncertain = publisher.submit(2L, "LIKE", false);
-        assertTrue(uncertain.isSuccess());
-        assertNull(uncertain.getData());
+        var uncertain = assertThrows(com.quanxiaoha.framework.common.exception.BizException.class,
+                () -> publisher.submit(2L, "LIKE", false));
+        assertEquals(ResponseCodeEnum.NOTE_INTERACTION_RESULT_UNKNOWN.getErrorCode(), uncertain.getErrorCode());
         long scriptsAfterTimeout = mockingDetails(redis).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("execute")).count();
         assertEquals(3L, scriptsAfterTimeout);
-        assertThrows(org.springframework.messaging.MessagingException.class, () -> publisher.submit(2L, "LIKE", false));
+        assertEquals(ResponseCodeEnum.NOTE_INTERACTION_SEND_FAIL.getErrorCode(),
+                assertThrows(com.quanxiaoha.framework.common.exception.BizException.class,
+                        () -> publisher.submit(2L, "LIKE", false)).getErrorCode());
         long scriptsAfterNoRoute = mockingDetails(redis).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("execute")).count();
         assertEquals(5L, scriptsAfterNoRoute);
@@ -247,7 +251,9 @@ class NoteInteractionPublisherTest {
         ReflectionTestUtils.setField(publisher, "noteMapper", noteMapper);
         ReflectionTestUtils.setField(publisher, "rocketMQTemplate", rocketMQ);
         LoginUserContextHolder.setUserId(1L);
-        assertThrows(org.springframework.messaging.MessagingException.class, () -> publisher.submit(2L, "LIKE", false));
+        assertEquals(ResponseCodeEnum.NOTE_INTERACTION_SEND_FAIL.getErrorCode(),
+                assertThrows(com.quanxiaoha.framework.common.exception.BizException.class,
+                        () -> publisher.submit(2L, "LIKE", false)).getErrorCode());
         verify(redis).execute(any(org.springframework.data.redis.core.script.RedisScript.class), anyList(),
                 anyString(), eq("previous:1"), eq("60"));
     }
@@ -344,6 +350,9 @@ class NoteInteractionPublisherTest {
         when(notes.selectByPrimaryKey(2L)).thenReturn(
                 NoteDO.builder().id(2L).creatorId(3L).status(1).visible(0).build());
         var rocket = mock(RocketMQTemplate.class);
+        var accepted = new SendResult();
+        accepted.setSendStatus(SendStatus.SEND_OK);
+        when(rocket.syncSendOrderly(anyString(), any(Message.class), anyString())).thenReturn(accepted);
         ReflectionTestUtils.setField(publisher, "redisTemplate", redis);
         ReflectionTestUtils.setField(publisher, "noteMapper", notes);
         ReflectionTestUtils.setField(publisher, "likeMapper", mock(NoteLikeDOMapper.class));

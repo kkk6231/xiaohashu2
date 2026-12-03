@@ -207,14 +207,12 @@ const selectedSort = ref(null)
 const selectedType = ref(null)
 
 const handleTabChange = (type) => {
-  console.log('tab 切换了：' + type)
   selectedType.value = type
   if (type === 2) {
     activeTab.value = 'users'
   } else {
     activeTab.value = 'others'
   }
-  console.log('当前 tab：' + activeTab.value)
   performSearch(true)
 }
 

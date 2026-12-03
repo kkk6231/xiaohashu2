@@ -30,8 +30,6 @@ public class RelationListCache {
     private RelationLocks relationLocks;
     @Resource
     private RelationProperties relationProperties;
-    @Resource
-    private RelationDatabaseRateLimiter relationDatabaseRateLimiter;
 
     private static final String FOLLOWING_CACHE = "following";
     private static final String FANS_CACHE = "followers";
@@ -106,8 +104,7 @@ public class RelationListCache {
             }
 
             boolean fansCache = FANS_CACHE.equals(cacheType);
-            // 二次确认缓存未命中后才扣额度；粉丝只取最近的 N 条，关注列表有上限、直接全取
-            relationDatabaseRateLimiter.acquire();
+            // 粉丝只取最近的 N 条，关注列表有上限、直接全取。
             List<RelationDO> relations = fansCache
                     ? relationDOMapper.followerPage(userId, 0, relationProperties.getFansCacheSize())
                     : relationDOMapper.followingList(userId);

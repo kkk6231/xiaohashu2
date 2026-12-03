@@ -18,8 +18,11 @@ if ARGV[2] == 'init' then
     expireAt = nowMillis + tonumber(ARGV[3])
 else
     expireAt = tonumber(redis.call('HGET', metadataKey, 'expire_at'))
-    -- 缓存未初始化或已过期：不在这里重建，交给读路径；返回 0 表示本次没有写入
-    if not expireAt or expireAt <= nowMillis then
+    local expectedCount = tonumber(redis.call('HGET', metadataKey, 'cached_count'))
+    -- 元数据缺失、过期或列表被淘汰：不允许单条增量重建，交给读路径完整回源。
+    -- 空列表的 expectedCount 为 0，Redis 不保留空 ZSet，这属于正常情况。
+    if not expireAt or expireAt <= nowMillis or not expectedCount
+            or expectedCount ~= redis.call('ZCARD', listKey) then
         redis.call('DEL', listKey, metadataKey)
         return 0
     end
@@ -40,7 +43,8 @@ if cachedCount > cacheLimit then
     redis.call('ZREMRANGEBYRANK', listKey, 0, cachedCount - cacheLimit - 1)
 end
 
-redis.call('HSET', metadataKey, 'expire_at', expireAt)
+redis.call('HSET', metadataKey, 'expire_at', expireAt,
+        'cached_count', redis.call('ZCARD', listKey))
 -- 增量更新保留原到期时间，不能每次续期导致缓存永不过期
 redis.call('PEXPIREAT', listKey, expireAt)
 redis.call('PEXPIREAT', metadataKey, expireAt)

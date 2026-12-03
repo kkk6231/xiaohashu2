@@ -31,9 +31,6 @@ import java.util.function.Supplier;
 import com.quanxiaoha.xiaohashu.note.biz.service.NoteService;
 import com.quanxiaoha.xiaohashu.user.dto.resp.FindUserByIdRspDTO;
 import jakarta.annotation.Resource;
-import org.springframework.data.redis.core.script.RedisScript;
-import java.util.UUID;
-import java.util.stream.IntStream;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
@@ -101,41 +98,8 @@ public class NoteServiceImpl implements NoteService {
     private static final Cache<Long, String> LOCAL_CACHE = Caffeine.newBuilder()
             .initialCapacity(10000) // 设置初始容量为 10000 个条目
             .maximumSize(10000) // 设置缓存的最大容量为 10000 个条目
-            .expireAfterWrite(5, TimeUnit.MINUTES) // 设置缓存条目在写入后 5 分钟过期
+            .expireAfterWrite(60, TimeUnit.SECONDS) // 本地详情最多缓存 60 秒
             .build();
-
-    private static final RedisScript<Long> REFILL_DETAIL = RedisScript.of("""
-            if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
-            if redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3], 'NX') then return 1 end
-            return 0
-            """, Long.class);
-
-    private static final class LocalCacheFence {
-        private long generation;
-
-        synchronized long capture() {
-            return generation;
-        }
-
-        synchronized void refill(Long noteId, String detail, long expectedGeneration) {
-            if (generation == expectedGeneration) {
-                LOCAL_CACHE.put(noteId, detail);
-            }
-        }
-
-        synchronized void invalidate(Long noteId) {
-            generation++;
-            LOCAL_CACHE.invalidate(noteId);
-        }
-    }
-
-    // 固定大小，锁仅保护本地缓存操作。哈希冲突最多导致跳过一次回填。
-    private static final List<LocalCacheFence> LOCAL_CACHE_FENCES =
-            IntStream.range(0, 256).mapToObj(i -> new LocalCacheFence()).toList();
-
-    private static LocalCacheFence detailCacheFence(Long noteId) {
-        return LOCAL_CACHE_FENCES.get(Math.floorMod(noteId.hashCode(), LOCAL_CACHE_FENCES.size()));
-    }
 
     /**
      * 发布笔记。
@@ -272,16 +236,20 @@ public class NoteServiceImpl implements NoteService {
         if (StringUtils.isNotBlank(findNoteDetailRspVOStrLocalCache)) {
             FindNoteDetailRspVO findNoteDetailRspVO = JsonUtils.parseObject(findNoteDetailRspVOStrLocalCache, FindNoteDetailRspVO.class);
             log.info("==> 命中了本地缓存；{}", findNoteDetailRspVOStrLocalCache);
-            // 可见性校验
+            fillDetailStatus(findNoteDetailRspVO, userId);
+            // 聚合结束后仅校验一次数据库当前状态，再返回详情。
             checkNoteVisibleFromVO(userId, findNoteDetailRspVO);
-            return Response.success(fillDetailStatus(findNoteDetailRspVO, userId));
+            return Response.success(findNoteDetailRspVO);
         }
 
-        LocalCacheFence localFence = detailCacheFence(noteId);
-        long localGeneration = localFence.capture();
         // 从 Redis 缓存中获取
         String noteDetailRedisKey = RedisKeyConstants.buildNoteDetailKey(noteId);
-        String noteDetailJson = redisTemplate.opsForValue().get(noteDetailRedisKey);
+        String noteDetailJson = null;
+        try {
+            noteDetailJson = redisTemplate.opsForValue().get(noteDetailRedisKey);
+        } catch (Exception exception) {
+            log.warn("详情 Redis 读取失败，回源数据库，noteId: {}", noteId, exception);
+        }
 
         if ("null".equals(noteDetailJson)) {
             throw new BizException(ResponseCodeEnum.NOTE_NOT_FOUND);
@@ -290,35 +258,26 @@ public class NoteServiceImpl implements NoteService {
         // 若 Redis 缓存中有该笔记的数据
         if (StringUtils.isNotBlank(noteDetailJson)) {
             FindNoteDetailRspVO findNoteDetailRspVO = JsonUtils.parseObject(noteDetailJson, FindNoteDetailRspVO.class);
-            // 缓存原始公共详情，避免异步序列化时混入当前用户状态。
-            localFence.refill(noteId, noteDetailJson, localGeneration);
-            // 可见性校验
+            // 缓存原始公共详情，避免混入当前用户状态。
+            LOCAL_CACHE.put(noteId, noteDetailJson);
+            fillDetailStatus(findNoteDetailRspVO, userId);
+            // 即使缓存中的可见性陈旧，也以返回前的数据库校验为准。
             checkNoteVisibleFromVO(userId, findNoteDetailRspVO);
-            return Response.success(fillDetailStatus(findNoteDetailRspVO, userId));
+            return Response.success(findNoteDetailRspVO);
         }
-
-        // 在读库之前取得共享回填令牌。Outbox 原子删除详情和令牌。
-        String refillKey = RedisKeyConstants.buildNoteDetailRefillKey(noteId);
-        String newToken = UUID.randomUUID().toString();
-        String refillToken = Boolean.TRUE.equals(redisTemplate.opsForValue()
-                .setIfAbsent(refillKey, newToken, 60, TimeUnit.SECONDS))
-                ? newToken : redisTemplate.opsForValue().get(refillKey);
 
         // 若 Redis 缓存中获取不到，则走数据库查询
         NoteDO noteDO = noteDOMapper.selectByPrimaryKey(noteId);
 
         // 若该笔记不存在
         if (Objects.isNull(noteDO)) {
-            threadPoolTaskExecutor.execute(() -> {
-                // 防止缓存穿透，将空数据存入 Redis 缓存 (过期时间不宜设置过长)
-                long expireSeconds = 60 + RandomUtil.randomInt(60);  // 保底1分钟 + 随机秒数
-                refillRedisDetail(noteDetailRedisKey, refillKey, refillToken, "null", expireSeconds);
-            });
+            cacheDetailInRedis(noteDetailRedisKey, "null", 30 + RandomUtil.randomInt(31));
             throw new BizException(ResponseCodeEnum.NOTE_NOT_FOUND);
         }
 
         // 可见性校验
         Integer visible = noteDO.getVisible();
+        checkNoteExistsAndActive(noteDO);
         checkNoteVisible(visible, userId, noteDO.getCreatorId());
 
         // 先提交四个互不依赖的下游查询，再统一等待结果，减少详情页的总等待时间。
@@ -358,31 +317,19 @@ public class NoteServiceImpl implements NoteService {
         // 先序列化公共详情，再补充实时计数和个人状态，避免共享缓存污染。
         String publicDetailJson = JsonUtils.toJsonString(detail);
 
-        // 数据库回源成功后立即重建当前实例的本地缓存，避免 Redis 写入完成前重复回源。
-        localFence.refill(noteId, publicDetailJson, localGeneration);
-
-        // Redis 作为多实例共享的二级缓存，异步重建以缩短当前请求的响应时间。
-        threadPoolTaskExecutor.submit(() -> {
-            long expireSeconds = 60 * 60 * 24 + RandomUtil.randomInt(60 * 60 * 24);
-            refillRedisDetail(noteDetailRedisKey, refillKey, refillToken, publicDetailJson, expireSeconds);
-        });
         fillDetailStatus(detail, userId, noteCountFuture, followingFuture);
+        // 回源期间权限可能变化，返回前重新校验；普通内容允许短暂旧值回填。
+        checkNoteVisibleFromVO(userId, detail);
+        cacheDetailInRedis(noteDetailRedisKey, publicDetailJson, 600 + RandomUtil.randomInt(601));
+        LOCAL_CACHE.put(noteId, publicDetailJson);
         return Response.success(detail);
-    }
-
-    private void refillRedisDetail(String detailKey, String refillKey, String token, String json, long seconds) {
-        if (token != null) {
-            // RedisTemplate 的 JSON 序列化器把令牌和详情编码为字符串，把 TTL 编码为数字。
-            redisTemplate.execute(REFILL_DETAIL, List.of(detailKey, refillKey), token, json, seconds);
-        }
     }
 
     /**
      * 更新笔记。
-     * 事务内更新元数据和 KV 正文，并登记缓存失效 Outbox 任务。
-     * 事务提交后由定时任务删除 Redis 缓存并广播清理各实例的本地缓存；
-     * 缓存删除或广播失败时保留任务重试，避免更新成功后长期读取旧详情。
-     * 正文更新失败会抛异常，数据库更新和 Outbox 任务一起回滚。
+     * 沿用元数据与 KV 正文更新流程；成功提交后直接清理详情缓存并发送失效广播。
+     * 缓存删除或广播失败只记录日志，依赖短 TTL，不再登记缓存 Outbox。
+     * 正文更新失败仍抛业务异常；此时不执行提交后的缓存失效。
      *
      * @param updateNoteReqVO 笔记 ID、标题、正文、图片/视频、话题
      */
@@ -491,8 +438,7 @@ public class NoteServiceImpl implements NoteService {
             throw new BizException(ResponseCodeEnum.NOTE_UPDATE_FAIL);
         }
 
-        // 与笔记更新同事务登记；提交后由投递器删除 Redis 并广播清理本地缓存。
-        noteCountEventService.appendCacheInvalidation(noteId);
+        // 仅在事务提交后尽力清理详情缓存，并广播通知其他实例。
         invalidateDetailAfterCommit(noteId);
 
         return Response.success();
@@ -505,22 +451,30 @@ public class NoteServiceImpl implements NoteService {
      * @param noteId 笔记 ID
      */
     public void deleteNoteLocalCache(Long noteId) {
-        detailCacheFence(noteId).invalidate(noteId);
+        LOCAL_CACHE.invalidate(noteId);
     }
 
-    /** 提交后尽快清理本机和共享详情；失败仍由同事务 Outbox 重试。 */
+    /** Best-effort invalidation after commit; failures fall back to short cache TTLs. */
     private void invalidateDetailAfterCommit(Long noteId) {
         if (!org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) return;
         org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                 new org.springframework.transaction.support.TransactionSynchronization() {
                     @Override public void afterCommit() {
-                        detailCacheFence(noteId).invalidate(noteId);
                         try {
-                            redisTemplate.execute(RedisScript.of("return redis.call('DEL', KEYS[1], KEYS[2])", Long.class),
-                                    List.of(RedisKeyConstants.buildNoteDetailKey(noteId),
-                                            RedisKeyConstants.buildNoteDetailRefillKey(noteId)));
+                            redisTemplate.delete(RedisKeyConstants.buildNoteDetailKey(noteId));
                         } catch (Exception exception) {
-                            log.warn("提交后详情失效失败，保留 Outbox 重试，noteId: {}", noteId, exception);
+                            log.warn("Detail Redis invalidation failed; waiting for TTL, noteId: {}", noteId, exception);
+                        }
+                        LOCAL_CACHE.invalidate(noteId);
+                        try {
+                            var result = rocketMQTemplate.syncSend(MQConstants.TOPIC_DELETE_NOTE_LOCAL_CACHE,
+                                    org.springframework.messaging.support.MessageBuilder.withPayload(noteId).build(), 3000);
+                            if (result == null || result.getSendStatus()
+                                    != org.apache.rocketmq.client.producer.SendStatus.SEND_OK) {
+                                log.warn("Detail invalidation broadcast not confirmed; waiting for TTL, noteId: {}", noteId);
+                            }
+                        } catch (Exception exception) {
+                            log.warn("Detail invalidation broadcast failed; waiting for TTL, noteId: {}", noteId, exception);
                         }
                     }
                 });
@@ -529,7 +483,7 @@ public class NoteServiceImpl implements NoteService {
     /**
      * 删除笔记。
      * 用带状态条件的 UPDATE 防止并发重复删除；删除事实、计数事件（含删除时的互动快照）
-     * 和缓存失效任务在同一个事务里提交，提交后才由投递器去清缓存。
+     * 在同一个事务里提交；缓存清理和广播在事务提交后直接执行。
      *
      * @param deleteNoteReqVO 笔记 ID
      * @return 成功即表示删除事实已提交，不代表缓存已清完
@@ -569,8 +523,7 @@ public class NoteServiceImpl implements NoteService {
                     noteInteractionMapper.countLikes(noteId), noteInteractionMapper.countCollections(noteId));
         }
 
-        // 与删除事实同事务记录；投递器仅能看到已提交的任务，失败会自动重试。
-        noteCountEventService.appendCacheInvalidation(noteId);
+        // 数据库提交后清理缓存；失败依赖短 TTL 恢复。
         invalidateDetailAfterCommit(noteId);
 
         return Response.success();
@@ -617,8 +570,7 @@ public class NoteServiceImpl implements NoteService {
             throw new BizException(ResponseCodeEnum.NOTE_CANT_VISIBLE_ONLY_ME);
         }
 
-        // 与可见性修改同事务登记，提交后可靠失效 Redis 和各实例本地缓存。
-        noteCountEventService.appendCacheInvalidation(noteId);
+        // 提交后尽力失效；详情读取仍校验最新可见性。
         invalidateDetailAfterCommit(noteId);
 
         return Response.success();
@@ -729,29 +681,37 @@ public class NoteServiceImpl implements NoteService {
      */
     private void checkNoteVisibleFromVO(Long userId, FindNoteDetailRspVO findNoteDetailRspVO) {
         if (Objects.nonNull(findNoteDetailRspVO)) {
-            // 缓存失效任务执行前，也必须使用数据库中的最新状态判断访问权限。
+            // 权限以数据库为准，不依赖内容缓存或广播是否成功。
             NoteDO currentNoteDO = noteDOMapper.selectByPrimaryKey(findNoteDetailRspVO.getId());
-            // 这里只同步可见性，不增加笔记存在性或状态校验。
-            if (currentNoteDO != null) {
-                findNoteDetailRspVO.setVisible(currentNoteDO.getVisible());
-            }
-            checkNoteVisible(findNoteDetailRspVO.getVisible(), userId, findNoteDetailRspVO.getCreatorId());
+            checkNoteExistsAndActive(currentNoteDO);
+            findNoteDetailRspVO.setVisible(currentNoteDO.getVisible());
+            checkNoteVisible(currentNoteDO.getVisible(), userId, currentNoteDO.getCreatorId());
+        }
+    }
+
+    private void checkNoteExistsAndActive(NoteDO note) {
+        if (note == null || !Objects.equals(note.getStatus(), NoteStatusEnum.NORMAL.getCode())) {
+            throw new BizException(ResponseCodeEnum.NOTE_NOT_FOUND);
+        }
+    }
+
+    /** 缓存写入失败不影响已经成功的查询，保留本地回填能力。 */
+    private void cacheDetailInRedis(String key, String json, long ttlSeconds) {
+        try {
+            redisTemplate.opsForValue().set(key, json, ttlSeconds, TimeUnit.SECONDS);
+        } catch (Exception exception) {
+            log.warn("详情 Redis 回填失败，key: {}", key, exception);
         }
     }
 
 
-    /** 缓存命中时复用正文；作者资料与计数、关注状态按当前数据补充。 */
+    /** 缓存命中时复用公共详情及作者原始头像引用；响应层每次重新签名。 */
     private FindNoteDetailRspVO fillDetailStatus(FindNoteDetailRspVO detail, Long userId) {
         if (detail == null) {
             throw new BizException(ResponseCodeEnum.NOTE_NOT_FOUND);
         }
         CompletableFuture<NoteCountDTO> countFuture = queryNoteCountAsync(detail.getId());
         CompletableFuture<Boolean> followingFuture = queryFollowingAsync(userId, detail.getCreatorId());
-        CompletableFuture<FindUserByIdRspDTO> authorFuture = queryAuthorAsync(detail.getCreatorId());
-        FindUserByIdRspDTO author = getRequiredDetailResult(
-                authorFuture, ResponseCodeEnum.NOTE_AUTHOR_LOAD_FAIL, "作者服务");
-        detail.setCreatorName(author.getNickName());
-        detail.setAvatar(author.getAvatar());
         fillDetailStatus(detail, userId, countFuture, followingFuture);
         return detail;
     }

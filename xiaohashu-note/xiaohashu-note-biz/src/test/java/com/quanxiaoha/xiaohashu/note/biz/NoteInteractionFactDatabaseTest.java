@@ -30,6 +30,16 @@ class NoteInteractionFactDatabaseTest {
         NoteInteractionFactConsumer consumer = new NoteInteractionFactConsumer();
         ReflectionTestUtils.setField(consumer, "objectMapper", objectMapper);
         ReflectionTestUtils.setField(consumer, "likeMapper", mapper);
+        var seen = org.mockito.Mockito.mock(com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionFactSeenMapper.class);
+        java.util.Set<String> processed = new java.util.HashSet<>();
+        org.mockito.Mockito.when(seen.claim(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong()))
+                .thenAnswer(call -> processed.add(call.getArgument(0)) ? 1 : 0);
+        var notes = org.mockito.Mockito.mock(com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionMapper.class);
+        org.mockito.Mockito.when(notes.findNoteForUpdate(2L)).thenReturn(
+                com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteDO.builder()
+                        .id(2L).creatorId(3L).status(1).build());
+        ReflectionTestUtils.setField(consumer, "seenMapper", seen);
+        ReflectionTestUtils.setField(consumer, "noteMapper", notes);
         NoteInteractionEvent event = new NoteInteractionEvent();
         event.setEventId("event-1"); event.setUserId(1L); event.setNoteId(2L); event.setAuthorId(3L);
         event.setActionType("LIKE"); event.setTargetState(true);

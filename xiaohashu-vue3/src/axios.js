@@ -40,7 +40,6 @@ instance.interceptors.response.use(function (response) {
     let status = error.response?.status
 
     if (status === 401) {
-        console.log("====================== 401")
         message.show('请先登录');
         
         // 获取 store 实例并清除登录状态

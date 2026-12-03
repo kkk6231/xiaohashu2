@@ -17,17 +17,6 @@ public class NoteCountEventService {
     @Resource
     private ObjectMapper objectMapper;
 
-    /** 在笔记更新或删除事务中登记缓存失效任务，不在事务提交前访问缓存。 */
-    @Transactional(rollbackFor = Exception.class)
-    public void appendCacheInvalidation(long noteId) {
-        NoteEventOutboxDO task = NoteEventOutboxDO.builder()
-                .noteId(noteId)
-                .eventType("CACHE_INVALIDATE")
-                .payload("{}")
-                .build();
-        outboxMapper.insert(task);
-    }
-
     /** 发布事实与计数事件同事务提交。 */
     @Transactional(rollbackFor = Exception.class)
     public void publish(NoteDO note) {

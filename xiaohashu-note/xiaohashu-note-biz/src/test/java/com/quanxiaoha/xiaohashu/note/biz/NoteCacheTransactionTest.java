@@ -1,56 +1,46 @@
 package com.quanxiaoha.xiaohashu.note.biz;
 
-import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteEventOutboxMapper;
-import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteCountEventService;
+import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteServiceImpl;
 import org.junit.jupiter.api.Test;
-import org.mybatis.spring.SqlSessionFactoryBean;
-import org.mybatis.spring.SqlSessionTemplate;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class NoteCacheTransactionTest {
-    /** 未提交失效任务对投递连接不可见；业务回滚时任务一起回滚。 */
     @Test
-    void taskBecomesVisibleOnlyAfterBusinessCommit() throws Exception {
+    void rollbackSkipsInvalidationAndCommitInvalidatesAfterTransaction() {
         var dataSource = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
         var jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("CREATE TABLE t_note_event_outbox(id BIGINT AUTO_INCREMENT PRIMARY KEY,note_id BIGINT,event_type VARCHAR(32),payload VARCHAR(100))");
-        var factory = new SqlSessionFactoryBean();
-        factory.setDataSource(dataSource);
-        factory.setMapperLocations(new ClassPathResource("mapper/NoteEventOutboxMapper.xml"));
-        var mapper = new SqlSessionTemplate(factory.getObject()).getMapper(NoteEventOutboxMapper.class);
-        var service = new NoteCountEventService();
-        ReflectionTestUtils.setField(service, "outboxMapper", mapper);
+        jdbc.execute("CREATE TABLE business_note(id BIGINT PRIMARY KEY)");
+        var service = new NoteServiceImpl();
+        var redis = mock(RedisTemplate.class);
+        var mq = mock(RocketMQTemplate.class);
+        ReflectionTestUtils.setField(service, "redisTemplate", redis);
+        ReflectionTestUtils.setField(service, "rocketMQTemplate", mq);
         var transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
-            service.appendCacheInvalidation(10L);
-            assertEquals(0, externalTaskCount(dataSource));
-            throw new IllegalStateException("rollback delete");
+            jdbc.update("INSERT INTO business_note VALUES(10)");
+            ReflectionTestUtils.invokeMethod(service, "invalidateDetailAfterCommit", 10L);
+            verifyNoInteractions(redis, mq);
+            throw new IllegalStateException("rollback");
         }));
-        assertEquals(0, externalTaskCount(dataSource));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM business_note", Integer.class));
+        verifyNoInteractions(redis, mq);
         transaction.executeWithoutResult(status -> {
-            service.appendCacheInvalidation(10L);
-            assertEquals(0, externalTaskCount(dataSource));
+            jdbc.update("INSERT INTO business_note VALUES(10)");
+            ReflectionTestUtils.invokeMethod(service, "invalidateDetailAfterCommit", 10L);
+            verifyNoInteractions(redis, mq);
         });
-        assertEquals(1, externalTaskCount(dataSource));
-    }
-
-    /** 独立连接模拟提交后轮询的 Outbox 投递器。 */
-    private int externalTaskCount(DriverManagerDataSource dataSource) {
-        try (var connection = dataSource.getConnection();
-             var statement = connection.createStatement();
-             var rows = statement.executeQuery("SELECT COUNT(*) FROM t_note_event_outbox")) {
-            rows.next();
-            return rows.getInt(1);
-        } catch (java.sql.SQLException exception) {
-            throw new IllegalStateException(exception);
-        }
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM business_note", Integer.class));
+        verify(redis).delete("note:detail:10");
+        verify(mq).syncSend(anyString(), any(org.springframework.messaging.Message.class), eq(3000L));
     }
 }

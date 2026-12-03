@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionMapper">
-    <select id="findNote" resultMap="com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteDOMapper.BaseResultMap">
-        SELECT id, creator_id, status, visible FROM t_note WHERE id = #{noteId}
-    </select>
     <select id="countLikes" resultType="long">SELECT COUNT(*) FROM t_note_like WHERE note_id = #{noteId} AND status = 1</select>
     <select id="countCollections" resultType="long">SELECT COUNT(*) FROM t_note_collection WHERE note_id = #{noteId} AND status = 1</select>
     <select id="findNoteForUpdate" resultMap="com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteDOMapper.BaseResultMap">

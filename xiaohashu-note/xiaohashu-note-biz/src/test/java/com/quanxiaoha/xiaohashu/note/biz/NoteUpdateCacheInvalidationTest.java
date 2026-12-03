@@ -20,7 +20,7 @@ import java.util.List;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-/** 更新笔记通过事务 Outbox 可靠地失效详情缓存。 */
+/** 更新笔记提交后尽力失效详情缓存。 */
 class NoteUpdateCacheInvalidationTest {
     private NoteServiceImpl noteService;
     private NoteDOMapper noteDOMapper;
@@ -72,18 +72,25 @@ class NoteUpdateCacheInvalidationTest {
         LoginUserContextHolder.remove();
     }
 
-    /** 更新成功后只登记 Outbox，不在业务事务内直接操作 Redis 或发送广播。 */
+    /** 更新成功后登记提交回调，不再生成缓存 Outbox。 */
     @Test
-    void successfulUpdateAppendsCacheInvalidationTask() {
-        noteService.updateNote(request);
+    void successfulUpdateRegistersAfterCommitInvalidation() {
+        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+        try {
+            noteService.updateNote(request);
+            org.junit.jupiter.api.Assertions.assertEquals(1,
+                    org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations().size());
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+        }
 
         verify(noteDOMapper).updateByPrimaryKey(any(NoteDO.class));
         verify(keyValueRpcService).saveNoteContent("content-10", "new content");
-        verify(noteCountEventService).appendCacheInvalidation(10L);
+        verifyNoInteractions(noteCountEventService);
         verifyNoInteractions(redisTemplate, rocketMQTemplate);
     }
 
-    /** KV 正文更新失败时不登记缓存失效任务，事务由业务异常回滚。 */
+    /** KV 正文更新失败时不触发缓存失效，事务由业务异常回滚。 */
     @Test
     void contentUpdateFailureDoesNotAppendCacheInvalidationTask() {
         when(keyValueRpcService.saveNoteContent("content-10", "new content")).thenReturn(false);
@@ -91,7 +98,7 @@ class NoteUpdateCacheInvalidationTest {
         org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class,
                 () -> noteService.updateNote(request));
 
-        verify(noteCountEventService, never()).appendCacheInvalidation(anyLong());
+        verifyNoInteractions(noteCountEventService);
         verifyNoInteractions(redisTemplate, rocketMQTemplate);
     }
 }
