@@ -7,6 +7,8 @@ import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionMapper;
 import com.quanxiaoha.xiaohashu.note.biz.model.vo.DeleteNoteReqVO;
 import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteCountEventService;
 import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteServiceImpl;
+import com.quanxiaoha.xiaohashu.note.biz.rpc.CountRpcService;
+import com.quanxiaoha.xiaohashu.count.api.dto.NoteCountDTO;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.*;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -18,6 +20,7 @@ class NoteDeleteTest {
     private NoteDOMapper noteMapper;
     private NoteInteractionMapper interactionMapper;
     private NoteCountEventService events;
+    private CountRpcService counts;
     private RocketMQTemplate mq;
     private DeleteNoteReqVO request;
 
@@ -28,13 +31,16 @@ class NoteDeleteTest {
         noteMapper = mock(NoteDOMapper.class);
         interactionMapper = mock(NoteInteractionMapper.class);
         events = mock(NoteCountEventService.class);
+        counts = mock(CountRpcService.class);
         mq = mock(RocketMQTemplate.class);
         ReflectionTestUtils.setField(service, "noteDOMapper", noteMapper);
         ReflectionTestUtils.setField(service, "noteInteractionMapper", interactionMapper);
         ReflectionTestUtils.setField(service, "noteCountEventService", events);
+        ReflectionTestUtils.setField(service, "countRpcService", counts);
         ReflectionTestUtils.setField(service, "rocketMQTemplate", mq);
         when(interactionMapper.findNoteForUpdate(10L)).thenReturn(
                 NoteDO.builder().id(10L).creatorId(20L).status(1).build());
+        when(counts.findNote(10L)).thenReturn(new NoteCountDTO(10L, 12L, 5L));
         request = new DeleteNoteReqVO();
         request.setId(10L);
         LoginUserContextHolder.setUserId(20L);
@@ -52,10 +58,9 @@ class NoteDeleteTest {
         when(noteMapper.markDeletedIfStatus(eq(10L), eq(20L), eq(1), any())).thenReturn(1, 0);
         service.deleteNote(request);
         service.deleteNote(request);
-        verify(events, times(1)).append(any(NoteDO.class), eq("NOTE_DELETED"), eq(0L), eq(0L));
+        verify(events, times(1)).append(any(NoteDO.class), eq("NOTE_DELETED"), eq(12L), eq(5L));
         verifyNoMoreInteractions(events);
-        verify(interactionMapper, times(1)).countLikes(10L);
-        verify(interactionMapper, times(1)).countCollections(10L);
+        verify(counts, times(1)).findNote(10L);
     }
 
     /** 重复删除已删除笔记，直接成功且不再更新或发送事件。 */
@@ -65,5 +70,15 @@ class NoteDeleteTest {
                 NoteDO.builder().id(10L).creatorId(20L).status(2).build());
         service.deleteNote(request);
         verifyNoInteractions(noteMapper, events, mq);
+        verifyNoInteractions(counts);
+    }
+
+    /** 不把计数服务故障误判为零，以免删除事件永久扣错作者计数。 */
+    @Test
+    void missingCountsRejectDeletion() {
+        when(noteMapper.markDeletedIfStatus(eq(10L), eq(20L), eq(1), any())).thenReturn(1);
+        when(counts.findNote(10L)).thenReturn(new NoteCountDTO(10L, null, 5L));
+        Assertions.assertThrows(IllegalStateException.class, () -> service.deleteNote(request));
+        verifyNoInteractions(events);
     }
 }

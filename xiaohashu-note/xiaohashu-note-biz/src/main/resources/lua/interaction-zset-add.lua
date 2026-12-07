@@ -13,5 +13,8 @@ if size > limit then
     redis.call('ZREMRANGEBYRANK', KEYS[1], 0, size - limit - 1)
 end
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+if redis.call('EXISTS', KEYS[4]) == 1 then
+    redis.call('SET', KEYS[4], 'nonempty', 'EX', tonumber(ARGV[4]))
+end
 redis.call('SET', KEYS[3], ARGV[5] .. ':1', 'EX', tonumber(ARGV[6]))
 return 1

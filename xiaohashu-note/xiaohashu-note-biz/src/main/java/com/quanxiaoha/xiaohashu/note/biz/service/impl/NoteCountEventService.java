@@ -24,7 +24,7 @@ public class NoteCountEventService {
         append(note, "NOTE_PUBLISHED", 0, 0);
     }
 
-    /** 将事实事务的增量快照写入原 Outbox，重发时保持不变。 */
+    /** 将计数增量写入 Outbox；删除事件使用计数服务返回的当前值，重发时保持不变。 */
     @Transactional(rollbackFor = Exception.class)
     public void append(NoteDO note, String type, long likes, long collections) {
         NoteEventOutboxDO row = NoteEventOutboxDO.builder()

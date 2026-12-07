@@ -2,10 +2,11 @@ package com.quanxiaoha.xiaohashu.note.biz;
 
 import com.quanxiaoha.framework.biz.context.holder.LoginUserContextHolder;
 import com.quanxiaoha.framework.common.exception.BizException;
-import com.quanxiaoha.framework.common.response.PageResponse;
+import com.quanxiaoha.xiaohashu.note.biz.service.impl.InteractionNoteListService;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteLikeDOMapper;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteCollectionDOMapper;
-import com.quanxiaoha.xiaohashu.note.biz.model.vo.FindInteractionNoteListReqVO;
+import com.quanxiaoha.xiaohashu.note.biz.model.vo.FindInteractionCursorListReqVO;
+import com.quanxiaoha.xiaohashu.note.biz.model.vo.FindInteractionCursorListRspVO;
 import com.quanxiaoha.xiaohashu.note.biz.model.vo.FindInteractionNoteListRspVO;
 import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +27,8 @@ class NoteInteractionListTest {
     private JdbcTemplate jdbc;
     private NoteServiceImpl service;
     private org.springframework.data.redis.core.ZSetOperations zset;
+    private org.springframework.data.redis.core.StringRedisTemplate interactionRedisTemplate;
+    private InteractionNoteListService interactionListService;
 
     /** 创建隔离测试库，装载两份真实 Mapper。 */
     @BeforeEach
@@ -51,9 +54,21 @@ class NoteInteractionListTest {
         SqlSessionTemplate session = new SqlSessionTemplate(factory.getObject());
         service = new NoteServiceImpl();
         org.springframework.data.redis.core.StringRedisTemplate redis = org.mockito.Mockito.mock(org.springframework.data.redis.core.StringRedisTemplate.class);
+        interactionRedisTemplate = redis;
         zset = org.mockito.Mockito.mock(org.springframework.data.redis.core.ZSetOperations.class);
         org.mockito.Mockito.when(redis.opsForZSet()).thenReturn(zset);
+        org.mockito.Mockito.when(redis.hasKey(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
+        org.springframework.data.redis.core.ValueOperations<String, String> values =
+                org.mockito.Mockito.mock(org.springframework.data.redis.core.ValueOperations.class);
+        org.mockito.Mockito.when(redis.opsForValue()).thenReturn(values);
+        org.mockito.Mockito.when(values.get(org.mockito.ArgumentMatchers.endsWith(":ready"))).thenReturn("empty");
+        interactionListService = new InteractionNoteListService();
+        ReflectionTestUtils.setField(interactionListService, "interactionRedisTemplate", redis);
+        ReflectionTestUtils.setField(interactionListService, "noteDOMapper", session.getMapper(com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteDOMapper.class));
+        ReflectionTestUtils.setField(interactionListService, "noteLikeDOMapper", session.getMapper(NoteLikeDOMapper.class));
+        ReflectionTestUtils.setField(interactionListService, "noteCollectionDOMapper", session.getMapper(NoteCollectionDOMapper.class));
         ReflectionTestUtils.setField(service, "interactionRedisTemplate", redis);
+        ReflectionTestUtils.setField(service, "interactionNoteListService", interactionListService);
         ReflectionTestUtils.setField(service, "noteDOMapper", session.getMapper(com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteDOMapper.class));
         ReflectionTestUtils.setField(service, "noteLikeDOMapper", session.getMapper(NoteLikeDOMapper.class));
         ReflectionTestUtils.setField(service, "noteCollectionDOMapper", session.getMapper(NoteCollectionDOMapper.class));
@@ -70,39 +85,73 @@ class NoteInteractionListTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void pagesOnlyContainAccessibleActiveNotes(boolean liked) {
-        FindInteractionNoteListReqVO request = new FindInteractionNoteListReqVO();
+        FindInteractionCursorListReqVO request = new FindInteractionCursorListReqVO();
         request.setPageSize(1);
-        PageResponse<FindInteractionNoteListRspVO> first = query(liked, request);
-        assertEquals(2, first.getTotalCount());
-        assertEquals(2, first.getTotalPage());
+        FindInteractionCursorListRspVO first = query(liked, request);
         assertEquals(2L, first.getData().get(0).getNoteId());
-        request.setPageNo(2);
-        PageResponse<FindInteractionNoteListRspVO> second = query(liked, request);
+        assertTrue(first.isHasMore());
+        request.setCursor(first.getNextCursor());
+        FindInteractionCursorListRspVO second = query(liked, request);
         assertEquals(1L, second.getData().get(0).getNoteId());
         assertEquals("image", second.getData().get(0).getImgUris());
         assertNotNull(second.getData().get(0).getInteractionTime());
-        request.setPageNo(3);
-        assertTrue(query(liked, request).getData().isEmpty());
+        assertFalse(second.isHasMore());
         LoginUserContextHolder.setUserId(888L);
-        assertEquals(0, query(liked, request).getTotalCount());
+        request.setCursor(null);
+        assertTrue(query(liked, request).getData().isEmpty());
+    }
+
+    /** 历史回源不查总数，使用多取一条判断 hasMore。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void historyUsesHasMore(boolean liked) {
+        FindInteractionCursorListReqVO request = new FindInteractionCursorListReqVO();
+        request.setPageSize(1);
+        var first = query(liked, request);
+        assertEquals(2L, first.getData().get(0).getNoteId());
+        assertTrue(first.isHasMore());
+        assertNotNull(first.getNextCursor());
+        request.setCursor(first.getNextCursor());
+        var second = query(liked, request);
+        assertEquals(1L, second.getData().get(0).getNoteId());
+        assertFalse(second.isHasMore());
+    }
+
+    /** 点赞列表不接受无效条数，身份仍由登录上下文提供。 */
+    @org.junit.jupiter.api.Test
+    void likedListValidatesRequestAndLogin() {
+        assertThrows(BizException.class, () -> service.findLikedNotes(null));
+        FindInteractionCursorListReqVO request = new FindInteractionCursorListReqVO();
+        request.setPageSize(101);
+        assertThrows(BizException.class, () -> service.findLikedNotes(request));
+        request.setPageSize(10);
+        LoginUserContextHolder.remove();
+        assertThrows(BizException.class, () -> service.findLikedNotes(request));
     }
 
     /** 缓存命中仍使用真实 SQL 过滤其他用户的私有笔记。 */
     @org.junit.jupiter.api.Test
     @SuppressWarnings({"unchecked", "rawtypes"})
     void cachedNotesAreFilteredByVisibility() {
+        org.mockito.Mockito.when(interactionRedisTemplate.opsForValue().get(
+                org.mockito.ArgumentMatchers.endsWith(":ready"))).thenReturn("nonempty");
         org.mockito.Mockito.when(zset.size(org.mockito.ArgumentMatchers.anyString())).thenReturn(3L);
         java.util.Set entries = new java.util.LinkedHashSet();
         entries.add(new org.springframework.data.redis.core.DefaultTypedTuple<>("3", 3000.0));
         entries.add(new org.springframework.data.redis.core.DefaultTypedTuple<>("2", 2000.0));
         entries.add(new org.springframework.data.redis.core.DefaultTypedTuple<>("1", 1000.0));
         org.mockito.Mockito.when(zset.reverseRangeWithScores(org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.eq(0L), org.mockito.ArgumentMatchers.eq(9L))).thenReturn(entries);
-        FindInteractionNoteListReqVO request = new FindInteractionNoteListReqVO();
-        var page = service.findLikedNotes(request);
-        assertEquals(2, page.getData().size());
-        assertEquals(2L, page.getData().get(0).getNoteId());
-        assertEquals(1L, page.getData().get(1).getNoteId());
+                org.mockito.ArgumentMatchers.eq(0L), org.mockito.ArgumentMatchers.eq(199L))).thenReturn(entries);
+        org.mockito.Mockito.when(zset.reverseRange(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(0L), org.mockito.ArgumentMatchers.eq(199L)))
+                .thenReturn(java.util.Set.of("3", "2", "1"));
+        FindInteractionCursorListReqVO request = new FindInteractionCursorListReqVO();
+        for (boolean liked : new boolean[]{true, false}) {
+            var page = query(liked, request);
+            assertEquals(2, page.getData().size());
+            assertEquals(2L, page.getData().get(0).getNoteId());
+            assertEquals(1L, page.getData().get(1).getNoteId());
+        }
     }
 
     /** 取消后不再展示；重新激活并更新互动时间后排到前面。 */
@@ -110,9 +159,9 @@ class NoteInteractionListTest {
     @ValueSource(booleans = {true, false})
     void cancellationAndReactivationChangeList(boolean liked) {
         String table = liked ? "t_note_like" : "t_note_collection";
-        FindInteractionNoteListReqVO request = new FindInteractionNoteListReqVO();
+        FindInteractionCursorListReqVO request = new FindInteractionCursorListReqVO();
         jdbc.update("UPDATE " + table + " SET status=2 WHERE note_id=1");
-        assertEquals(1, query(liked, request).getTotalCount());
+        assertEquals(1, query(liked, request).getData().size());
         jdbc.update("UPDATE " + table + " SET status=1,create_time='2026-10-29 11:00:00' WHERE note_id=1");
         assertEquals(1L, query(liked, request).getData().get(0).getNoteId());
     }
@@ -121,23 +170,19 @@ class NoteInteractionListTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void rejectsInvalidRequestAndMissingLogin(boolean liked) {
-        FindInteractionNoteListReqVO request = new FindInteractionNoteListReqVO();
+        FindInteractionCursorListReqVO request = new FindInteractionCursorListReqVO();
         assertThrows(BizException.class, () -> query(liked, null));
         request.setPageSize(101);
         assertThrows(BizException.class, () -> query(liked, request));
-        request.setPageSize(10);
-        request.setPageNo(0);
+        request.setPageSize(0);
         assertThrows(BizException.class, () -> query(liked, request));
-        request.setPageNo(1);
+        request.setPageSize(10);
         LoginUserContextHolder.remove();
         assertThrows(BizException.class, () -> query(liked, request));
     }
 
     /** 在同一组测试中覆盖点赞、收藏两个入口。 */
-    private PageResponse<FindInteractionNoteListRspVO> query(boolean liked, FindInteractionNoteListReqVO request) {
-        if (liked) {
-            return service.findLikedNotes(request);
-        }
-        return service.findCollectedNotes(request);
+    private FindInteractionCursorListRspVO query(boolean liked, FindInteractionCursorListReqVO request) {
+        return liked ? service.findLikedNotes(request) : service.findCollectedNotes(request);
     }
 }

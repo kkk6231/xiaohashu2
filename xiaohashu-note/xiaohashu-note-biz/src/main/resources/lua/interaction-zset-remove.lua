@@ -7,5 +7,9 @@ if (redis.call('GET', KEYS[3]) or '') ~= ARGV[5] then return 0 end
 redis.call('SET', KEYS[2], ARGV[2], 'EX', tonumber(ARGV[3]))
 -- 原子删除互动记录并登记最近一次缓存修改。
 redis.call('ZREM', KEYS[1], ARGV[1])
+if redis.call('EXISTS', KEYS[4]) == 1 then
+    redis.call('SET', KEYS[4], redis.call('ZCARD', KEYS[1]) == 0 and 'empty' or 'nonempty',
+            'EX', tonumber(ARGV[3]))
+end
 redis.call('SET', KEYS[3], ARGV[2] .. ':0', 'EX', tonumber(ARGV[4]))
 return 1

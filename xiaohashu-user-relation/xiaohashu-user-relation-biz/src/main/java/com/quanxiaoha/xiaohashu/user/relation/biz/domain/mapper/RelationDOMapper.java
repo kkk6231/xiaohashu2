@@ -9,13 +9,6 @@ import java.util.List;
 public interface RelationDOMapper {
 
     /**
-     * 取得用户维度的行锁。
-     * 用“插入或同值更新”的方式加锁：行不存在会先建出来，存在则拿排他锁，
-     * 保证同一用户的关注上限检查和关系写入在事务内串行。
-     */
-    int lockUser(@Param("user") long user);
-
-    /**
      * 查询一对用户的关注关系记录（不过滤状态，取关后记录仍保留）。
      */
     RelationDO following(@Param("from") long from, @Param("to") long to);
@@ -27,7 +20,7 @@ public interface RelationDOMapper {
 
     /**
      * 统计用户当前有效关注数，作为关注上限的判断依据。
-     * 必须以主表为准：异步计数可能延迟，用它判上限会放过超额。
+     * 以主表为准，避免异步计数延迟；并发下仍允许少量超量。
      */
     long followingCount(@Param("user") long user);
 

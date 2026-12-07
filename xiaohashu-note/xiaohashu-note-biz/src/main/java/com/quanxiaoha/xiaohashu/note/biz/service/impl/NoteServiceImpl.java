@@ -81,6 +81,8 @@ public class NoteServiceImpl implements NoteService {
     @Resource
     private NoteInteractionPublisher noteInteractionPublisher;
     @Resource
+    private InteractionNoteListService interactionNoteListService;
+    @Resource
     private NoteCountEventService noteCountEventService;
     @Resource
     private NoteInteractionMapper noteInteractionMapper;
@@ -482,7 +484,7 @@ public class NoteServiceImpl implements NoteService {
 
     /**
      * 删除笔记。
-     * 用带状态条件的 UPDATE 防止并发重复删除；删除事实、计数事件（含删除时的互动快照）
+     * 用带状态条件的 UPDATE 防止并发重复删除；删除事实、计数事件（含计数服务的当前值）
      * 在同一个事务里提交；缓存清理和广播在事务提交后直接执行。
      *
      * @param deleteNoteReqVO 笔记 ID
@@ -517,10 +519,16 @@ public class NoteServiceImpl implements NoteService {
             // 可能已被另一请求删除，或者状态被其他操作改变；均不再生成删除事件。
             return Response.success();
         }
-        // 先提交的互动进入删除快照；删除后到达的互动由事实消费者可靠补偿作者计数。
+        // 计数服务提供删除时的近实时值；不再扫描点赞和收藏事实表。
+        // 读取失败或数据缺失时回滚删除，避免将未知计数当作零写入永久事件。
         if (Objects.equals(selectNoteDO.getStatus(), NoteStatusEnum.NORMAL.getCode())) {
+            NoteCountDTO count = countRpcService.findNote(noteId);
+            if (count.getLikeTotal() == null || count.getCollectTotal() == null
+                    || count.getLikeTotal() < 0 || count.getCollectTotal() < 0) {
+                throw new IllegalStateException("删除笔记时计数不可用，noteId: " + noteId);
+            }
             noteCountEventService.append(selectNoteDO, "NOTE_DELETED",
-                    noteInteractionMapper.countLikes(noteId), noteInteractionMapper.countCollections(noteId));
+                    count.getLikeTotal(), count.getCollectTotal());
         }
 
         // 数据库提交后清理缓存；失败依赖短 TTL 恢复。
@@ -852,93 +860,22 @@ public class NoteServiceImpl implements NoteService {
         }
     }
 
-    /**
-     * 分页读取“我点赞过的笔记”。
-     * 只读事务用 REPEATABLE_READ：总数和当前页取自同一个快照，避免翻页时总数变化导致错位；
-     * 只返回仍然可见的笔记（已删除/私密的会被过滤）。
-     *
-     * @param request 页码与每页条数（最多 100）
-     */
+    /** 最近点赞由 ZSet 承接即时展示，历史记录回源。 */
     @Override
-    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
-    public PageResponse<FindInteractionNoteListRspVO> findLikedNotes(FindInteractionNoteListReqVO request) {
-        Long userId = validateInteractionListRequest(request);
-        long totalCount = noteLikeDOMapper.countVisibleNotes(userId);
-        long offset = PageResponse.getOffset(request.getPageNo(), request.getPageSize());
-        List<FindInteractionNoteListRspVO> notes = readInteractionCache(userId, true, offset, request.getPageSize(), totalCount);
-        if (notes == null) {
-            notes = offset < totalCount ? noteLikeDOMapper.selectVisibleNotesPage(userId, offset, request.getPageSize())
-                    : java.util.Collections.emptyList();
-        } else if (!notes.isEmpty()) {
-            // 缓存可能先于数据库落库，保证总数不小于当前已经展示的记录数。
-            totalCount = Math.max(totalCount, offset + notes.size());
-        }
-        return PageResponse.success(notes, request.getPageNo(), totalCount, request.getPageSize());
+    public FindInteractionCursorListRspVO findLikedNotes(FindInteractionCursorListReqVO request) {
+        return interactionNoteListService.find(validateInteractionCursorListRequest(request), request, true);
     }
 
-    /**
-     * 分页读取“我收藏过的笔记”。
-     * 与点赞列表同构：同一快照内取总数和当前页，只返回仍然可见的笔记。
-     *
-     * @param request 页码与每页条数（最多 100）
-     */
+    /** 最近收藏沿用同一条读取链路。 */
     @Override
-    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
-    public PageResponse<FindInteractionNoteListRspVO> findCollectedNotes(FindInteractionNoteListReqVO request) {
-        Long userId = validateInteractionListRequest(request);
-        long totalCount = noteCollectionDOMapper.countVisibleNotes(userId);
-        long offset = PageResponse.getOffset(request.getPageNo(), request.getPageSize());
-        List<FindInteractionNoteListRspVO> notes = readInteractionCache(userId, false, offset, request.getPageSize(), totalCount);
-        if (notes == null) {
-            notes = offset < totalCount ? noteCollectionDOMapper.selectVisibleNotesPage(userId, offset, request.getPageSize())
-                    : java.util.Collections.emptyList();
-        } else if (!notes.isEmpty()) {
-            // 缓存可能先于数据库落库，保证总数不小于当前已经展示的记录数。
-            totalCount = Math.max(totalCount, offset + notes.size());
-        }
-        return PageResponse.success(notes, request.getPageNo(), totalCount, request.getPageSize());
+    public FindInteractionCursorListRspVO findCollectedNotes(FindInteractionCursorListReqVO request) {
+        return interactionNoteListService.find(validateInteractionCursorListRequest(request), request, false);
     }
 
-    /** 最近记录命中时读取 ZSet，并按缓存顺序补充可见的笔记摘要；范围不足时回源。 */
-    private List<FindInteractionNoteListRspVO> readInteractionCache(Long userId, boolean like, long offset,
-            int pageSize, long totalCount) {
-        String key = like ? RedisKeyConstants.buildUserNoteLikeZSetKey(userId)
-                : RedisKeyConstants.buildUserNoteCollectZSetKey(userId);
-        Long cachedSize = interactionRedisTemplate.opsForZSet().size(key);
-        long expectedCacheSize = Math.min(totalCount, NoteInteractionPublisher.RECENT_INTERACTION_CACHE_LIMIT);
-        if (cachedSize == null || cachedSize == 0 || cachedSize < expectedCacheSize || offset >= cachedSize
-                || (offset + pageSize > cachedSize && totalCount > cachedSize)) {
-            return null;
-        }
-        java.util.Set<org.springframework.data.redis.core.ZSetOperations.TypedTuple<String>> entries =
-                interactionRedisTemplate.opsForZSet().reverseRangeWithScores(key, offset, offset + pageSize - 1);
-        if (entries == null || entries.isEmpty()) return null;
-        List<Long> noteIds = new java.util.ArrayList<>();
-        for (var entry : entries) noteIds.add(Long.valueOf(entry.getValue()));
-        List<FindInteractionNoteListRspVO> rows = noteDOMapper.selectVisibleNotesByIds(userId, noteIds);
-        java.util.Map<Long, FindInteractionNoteListRspVO> byId = new java.util.HashMap<>();
-        for (FindInteractionNoteListRspVO row : rows) byId.put(row.getNoteId(), row);
-        List<FindInteractionNoteListRspVO> result = new java.util.ArrayList<>();
-        for (var entry : entries) {
-            FindInteractionNoteListRspVO row = byId.get(Long.valueOf(entry.getValue()));
-            if (row != null) {
-                if (entry.getScore() != null) row.setInteractionTime(java.time.LocalDateTime.ofInstant(
-                        java.time.Instant.ofEpochMilli(entry.getScore().longValue()), java.time.ZoneId.systemDefault()));
-                result.add(row);
-            }
-        }
-        return result;
-    }
-
-    /**
-     * 校验互动列表的分页参数和登录身份。
-     * 用户 ID 只从登录态取，不接受客户端传参，避免查到别人的列表。
-     *
-     * @return 当前登录用户 ID
-     */
-    private Long validateInteractionListRequest(FindInteractionNoteListReqVO request) {
-        if (request == null || request.getPageNo() == null || request.getPageNo() < 1
-                || request.getPageSize() == null || request.getPageSize() < 1 || request.getPageSize() > 100) {
+    /** 列表身份只取登录上下文，客户端只能提供条数和游标。 */
+    private Long validateInteractionCursorListRequest(FindInteractionCursorListReqVO request) {
+        if (request == null || request.getPageSize() == null || request.getPageSize() < 1
+                || request.getPageSize() > 100) {
             throw new BizException(ResponseCodeEnum.PARAM_NOT_VALID);
         }
         Long userId = LoginUserContextHolder.getUserId();

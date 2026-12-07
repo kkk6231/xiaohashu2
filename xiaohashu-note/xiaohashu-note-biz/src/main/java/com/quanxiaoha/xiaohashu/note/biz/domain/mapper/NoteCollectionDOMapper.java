@@ -72,4 +72,13 @@ public interface NoteCollectionDOMapper {
     /** 按互动时间和关系 ID 倒序分页，直接关联笔记信息，避免逐条查询详情。 */
     List<FindInteractionNoteListRspVO> selectVisibleNotesPage(@Param("userId") Long userId,
             @Param("offset") long offset, @Param("limit") int limit);
+
+    /** 历史页排除最近缓存中的笔记。 */
+    List<FindInteractionNoteListRspVO> selectVisibleNotesExcludingIds(@Param("userId") Long userId,
+            @Param("noteIds") List<Long> noteIds, @Param("offset") long offset, @Param("limit") int limit);
+
+    /** 历史页按上一条收藏关系的位置继续。 */
+    List<FindInteractionNoteListRspVO> selectVisibleNotesAfter(@Param("userId") Long userId,
+            @Param("noteIds") List<Long> noteIds, @Param("time") java.time.LocalDateTime time,
+            @Param("id") Long id, @Param("limit") int limit);
 }

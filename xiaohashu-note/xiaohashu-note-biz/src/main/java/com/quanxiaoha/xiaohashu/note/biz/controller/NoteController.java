@@ -96,16 +96,16 @@ public class NoteController {
     /** 查询我的点赞笔记列表；用户身份由登录上下文提供。 */
     @PostMapping("/like/list")
     @ApiOperationLog(description = "查询点赞笔记列表")
-    public PageResponse<FindInteractionNoteListRspVO> findLikedNotes(
-            @Validated @RequestBody FindInteractionNoteListReqVO request) {
+    public FindInteractionCursorListRspVO findLikedNotes(
+            @Validated @RequestBody FindInteractionCursorListReqVO request) {
         return noteService.findLikedNotes(request);
     }
 
     /** 查询我的收藏笔记列表；用户身份由登录上下文提供。 */
     @PostMapping("/collect/list")
     @ApiOperationLog(description = "查询收藏笔记列表")
-    public PageResponse<FindInteractionNoteListRspVO> findCollectedNotes(
-            @Validated @RequestBody FindInteractionNoteListReqVO request) {
+    public FindInteractionCursorListRspVO findCollectedNotes(
+            @Validated @RequestBody FindInteractionCursorListReqVO request) {
         return noteService.findCollectedNotes(request);
     }
 }

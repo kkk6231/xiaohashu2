@@ -1,8 +1,4 @@
 -- 用户关系服务初始化建表脚本。
--- 每个发起关系操作的用户一行，用事务行锁保护关注上限，不存储异步计数。
-CREATE TABLE t_relation_user_lock (
- user_id BIGINT NOT NULL PRIMARY KEY
-) ENGINE=InnoDB;
 CREATE TABLE t_following (
  id BIGINT NOT NULL AUTO_INCREMENT, from_user_id BIGINT NOT NULL, to_user_id BIGINT NOT NULL,
  type TINYINT NOT NULL, version BIGINT NOT NULL DEFAULT 1, update_time DATETIME(3) NOT NULL,

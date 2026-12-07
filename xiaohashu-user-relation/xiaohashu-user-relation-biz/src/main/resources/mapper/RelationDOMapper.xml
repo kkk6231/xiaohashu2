@@ -1,11 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.quanxiaoha.xiaohashu.user.relation.biz.domain.mapper.RelationDOMapper">
-    <!-- 首次创建锁行；已存在时执行同值更新，也持有排他行锁直到本事务结束。 -->
-    <insert id="lockUser">
-        INSERT INTO t_relation_user_lock(user_id) VALUES(#{user})
-        ON DUPLICATE KEY UPDATE user_id=VALUES(user_id)
-    </insert>
     <select id="following" resultType="com.quanxiaoha.xiaohashu.user.relation.biz.domain.dataobject.RelationDO">
         SELECT id, from_user_id AS fromUserId, to_user_id AS toUserId, type, version, update_time AS updateTime
         FROM t_following

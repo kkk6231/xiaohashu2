@@ -83,7 +83,7 @@ public class CountEventBatchConsumer {
                 new CountChangeDTO(eventKey, seenBucket, "user", event.getToUserId(), Map.of("fansTotal", delta)));
     }
 
-    /** 删除作品按删除事务保存的互动快照扣减作者总数，重试时不重新查询快照。 */
+    /** 删除作品按事件保存的计数值扣减作者总数，重试时不重新查询。 */
     public static List<CountChangeDTO> noteChanges(NoteCountEvent event) {
         if (event.getEventId() == null || event.getNoteId() == null || event.getAuthorId() == null) {
             throw new IllegalArgumentException("作品计数事件不完整");
@@ -97,13 +97,6 @@ public class CountEventBatchConsumer {
             }
             deltas = Map.of("worksTotal", -1L, "likesReceivedTotal", -event.getRemovedLikeTotal(),
                     "collectsReceivedTotal", -event.getRemovedCollectTotal());
-        } else if ("NOTE_DELETED_INTERACTION".equals(event.getEventType())) {
-            long likes = event.getRemovedLikeTotal();
-            long collects = event.getRemovedCollectTotal();
-            if (Math.abs(likes) > 1 || Math.abs(collects) > 1 || Math.abs(likes) + Math.abs(collects) != 1) {
-                throw new IllegalArgumentException("迟到互动补偿必须为单个正负增量");
-            }
-            deltas = Map.of("likesReceivedTotal", likes, "collectsReceivedTotal", collects);
         } else {
             throw new IllegalArgumentException("未知作品计数事件");
         }

@@ -255,7 +255,7 @@ class NoteInteractionPublisherTest {
                 assertThrows(com.quanxiaoha.framework.common.exception.BizException.class,
                         () -> publisher.submit(2L, "LIKE", false)).getErrorCode());
         verify(redis).execute(any(org.springframework.data.redis.core.script.RedisScript.class), anyList(),
-                anyString(), eq("previous:1"), eq("60"));
+                anyString(), eq("previous:1"), eq("60"), eq("2"), eq("86400"));
     }
 
     /** 最近列表未命中时以数据库事实为准，历史点赞和收藏都不能被误判为不存在。 */

@@ -5,7 +5,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
-/** 当前登录用户的点赞、收藏列表分页参数。 */
+/** 当前登录用户的收藏列表分页参数。 */
 @Data
 public class FindInteractionNoteListReqVO {
     @NotNull
@@ -16,4 +16,5 @@ public class FindInteractionNoteListReqVO {
     @Min(1)
     @Max(100)
     private Integer pageSize = 10;
+
 }

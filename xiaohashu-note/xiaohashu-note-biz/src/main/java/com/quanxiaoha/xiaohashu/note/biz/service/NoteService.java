@@ -90,8 +90,8 @@ public interface NoteService {
     Response<?> unCollectNote(UnCollectNoteReqVO unCollectNoteReqVO);
 
     /** 分页查询当前登录用户点赞过且仍可访问的笔记。 */
-    PageResponse<FindInteractionNoteListRspVO> findLikedNotes(FindInteractionNoteListReqVO request);
+    FindInteractionCursorListRspVO findLikedNotes(FindInteractionCursorListReqVO request);
 
     /** 分页查询当前登录用户收藏过且仍可访问的笔记。 */
-    PageResponse<FindInteractionNoteListRspVO> findCollectedNotes(FindInteractionNoteListReqVO request);
+    FindInteractionCursorListRspVO findCollectedNotes(FindInteractionCursorListReqVO request);
 }

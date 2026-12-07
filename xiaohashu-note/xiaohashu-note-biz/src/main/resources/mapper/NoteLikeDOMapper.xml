@@ -33,7 +33,7 @@
 
   <select id="selectLikedByUserIdAndLimit" resultMap="BaseResultMap" parameterType="map">
     select note_id, create_time from t_note_like
-    where user_id = #{userId} and status = 1 order by create_time desc limit #{limit}
+    where user_id = #{userId} and status = 1 order by create_time desc, id desc limit #{limit}
   </select>
 
   <delete id="deleteByPrimaryKey" parameterType="java.lang.Long">
@@ -136,9 +136,35 @@
   <select id="selectVisibleNotesPage" resultType="com.quanxiaoha.xiaohashu.note.biz.model.vo.FindInteractionNoteListRspVO">
     SELECT note.id AS noteId, note.title, note.creator_id AS creatorId, note.type,
            note.img_uris AS imgUris, note.video_uri AS videoUri,
-           interaction.create_time AS interactionTime
+           interaction.create_time AS interactionTime, interaction.id AS interactionId
     <include refid="VisibleInteractionNotes"/>
     ORDER BY interaction.create_time DESC, interaction.id DESC
     LIMIT #{limit} OFFSET #{offset}
+  </select>
+  <select id="selectVisibleNotesExcludingIds" resultType="com.quanxiaoha.xiaohashu.note.biz.model.vo.FindInteractionNoteListRspVO">
+    SELECT note.id AS noteId, note.title, note.creator_id AS creatorId, note.type,
+           note.img_uris AS imgUris, note.video_uri AS videoUri,
+           interaction.create_time AS interactionTime, interaction.id AS interactionId
+    <include refid="VisibleInteractionNotes"/>
+    <if test="noteIds != null and noteIds.size() > 0">
+      AND interaction.note_id NOT IN
+      <foreach collection="noteIds" item="noteId" open="(" close=")" separator=",">#{noteId}</foreach>
+    </if>
+    ORDER BY interaction.create_time DESC, interaction.id DESC
+    LIMIT #{limit} OFFSET #{offset}
+  </select>
+  <select id="selectVisibleNotesAfter" resultType="com.quanxiaoha.xiaohashu.note.biz.model.vo.FindInteractionNoteListRspVO">
+    SELECT note.id AS noteId, note.title, note.creator_id AS creatorId, note.type,
+           note.img_uris AS imgUris, note.video_uri AS videoUri,
+           interaction.create_time AS interactionTime, interaction.id AS interactionId
+    <include refid="VisibleInteractionNotes"/>
+    <if test="noteIds != null and noteIds.size() > 0">
+      AND interaction.note_id NOT IN
+      <foreach collection="noteIds" item="noteId" open="(" close=")" separator=",">#{noteId}</foreach>
+    </if>
+    AND (interaction.create_time &lt; #{time}
+      OR (interaction.create_time = #{time} AND interaction.id &lt; #{id}))
+    ORDER BY interaction.create_time DESC, interaction.id DESC
+    LIMIT #{limit}
   </select>
 </mapper>

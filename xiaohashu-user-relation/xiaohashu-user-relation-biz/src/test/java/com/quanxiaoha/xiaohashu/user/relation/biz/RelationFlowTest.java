@@ -52,7 +52,6 @@ class RelationFlowTest {
         var ds = new DriverManagerDataSource(url, "root", "");
         jdbc = new JdbcTemplate(ds);
         jdbc.execute("DROP TABLE IF EXISTS t_relation_outbox");
-        jdbc.execute("DROP TABLE IF EXISTS t_relation_user_lock");
         jdbc.execute("DROP TABLE IF EXISTS t_following");
         jdbc.execute("DROP TABLE IF EXISTS t_follower");
         try (Connection c = ds.getConnection()) {
@@ -84,7 +83,6 @@ class RelationFlowTest {
     @BeforeEach
     void reset() {
         jdbc.update("DELETE FROM t_relation_outbox");
-        jdbc.update("DELETE FROM t_relation_user_lock");
         jdbc.update("DELETE FROM t_following");
         jdbc.update("DELETE FROM t_follower");
         Set<String> keys = redis.keys("relation:*");

@@ -96,7 +96,7 @@ public class NoteInteractionPublisher {
                                 String.valueOf(noteId), eventId, String.valueOf(CACHE_SECONDS),
                                 String.valueOf(PENDING_SECONDS), expected);
             } catch (RuntimeException exception) {
-                invalidateRejectedCache(listKey, cacheVersionKey, pendingKey, eventId, previousPending);
+                invalidateRejectedCache(listKey, cacheVersionKey, pendingKey, eventId, previousPending, noteId);
                 throw exception;
             }
             if (Objects.equals(claimed, 1L)) {
@@ -124,7 +124,7 @@ public class NoteInteractionPublisher {
         } catch (RuntimeException exception) {
             if (isDefinitelyRejected(exception)) {
                 // 确认没有发送成功，只清理本次事件的临时缓存，允许用户重新操作。
-                invalidateRejectedCache(listKey, cacheVersionKey, pendingKey, eventId, previousPending);
+                invalidateRejectedCache(listKey, cacheVersionKey, pendingKey, eventId, previousPending, noteId);
                 log.warn("互动消息发送失败，eventId: {}", eventId, exception);
                 throw new BizException(ResponseCodeEnum.NOTE_INTERACTION_SEND_FAIL);
             }
@@ -168,10 +168,12 @@ public class NoteInteractionPublisher {
     }
 
     /** 若没有后续修改则失效缓存；并发后续操作不会被回滚。 */
-    private void invalidateRejectedCache(String listKey, String versionKey, String pendingKey, String eventId, String previousPending) {
+    private void invalidateRejectedCache(String listKey, String versionKey, String pendingKey, String eventId,
+            String previousPending, long noteId) {
         try {
             Long invalidated = executeCacheScript("interaction-cache-invalidate.lua", listKey, versionKey, pendingKey, eventId,
-                    previousPending == null ? "" : previousPending, String.valueOf(PENDING_SECONDS));
+                    previousPending == null ? "" : previousPending, String.valueOf(PENDING_SECONDS),
+                    String.valueOf(noteId), String.valueOf(CACHE_SECONDS));
             if (!Objects.equals(invalidated, 1L)) {
                 log.warn("互动发送被拒绝，但缓存已有后续修改，无法安全失效，eventId: {}", eventId);
             }
@@ -185,7 +187,8 @@ public class NoteInteractionPublisher {
         DefaultRedisScript<Long> script = new DefaultRedisScript<>();
         script.setLocation(new ClassPathResource("lua/" + file));
         script.setResultType(Long.class);
-        return redisTemplate.execute(script, List.of(listKey, versionKey, pendingKey), (Object[]) arguments);
+        return redisTemplate.execute(script, List.of(listKey, versionKey, pendingKey, listKey + ":ready"),
+                (Object[]) arguments);
     }
 
     /** 查询当前用户状态，沿用入口的短期状态与事实表回退规则。 */

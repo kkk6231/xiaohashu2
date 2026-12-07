@@ -12,7 +12,6 @@ import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteCollectionDO;
 import com.quanxiaoha.xiaohashu.note.biz.domain.dataobject.NoteDO;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionMapper;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteInteractionFactSeenMapper;
-import com.quanxiaoha.xiaohashu.note.biz.service.impl.NoteCountEventService;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteLikeDOMapper;
 import com.quanxiaoha.xiaohashu.note.biz.domain.mapper.NoteCollectionDOMapper;
 import jakarta.annotation.Resource;
@@ -41,8 +40,6 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
     private NoteInteractionMapper noteMapper;
     @Resource
     private NoteInteractionFactSeenMapper seenMapper;
-    @Resource
-    private NoteCountEventService countEvents;
 
     /** 新消费组从最早可用位置读取；已有消费位点不受影响。 */
     @Override
@@ -74,10 +71,7 @@ public class NoteInteractionFactConsumer implements RocketMQListener<String>, Ro
             throw new IllegalStateException("互动事件的笔记或作者不匹配");
         }
         if (Objects.equals(note.getStatus(), 2)) {
-            // 原互动计数与补偿都是可交换增量；同事务 Outbox 保证重试不丢、不重复。
-            long compensation = event.getTargetState() ? -1L : 1L;
-            boolean like = "LIKE".equals(event.getActionType());
-            countEvents.append(note, "NOTE_DELETED_INTERACTION", like ? compensation : 0L, like ? 0L : compensation);
+            // 笔记已删除，不再写互动事实。计数链路独立消费，允许少量偏差。
             return;
         }
         if ("LIKE".equals(event.getActionType())) {
